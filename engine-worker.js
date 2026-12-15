@@ -9,7 +9,8 @@
 //               {type:'undo'|'redo', id}
 //               {type:'save', id}                     -> {type:'saved', text}
 //               {type:'stl', id}                      -> {type:'stl', stl}  (binary STL, all bodies)
-// Messages out: progress, ready, model, saved, stl, error, busy
+//               {type:'face', id, point}              -> {type:'face', origin, x_dir, y_dir, normal, outline, bounds, at}
+// Messages out: progress, ready, model, saved, stl, face, error, busy
 //
 // Every size a tool makes becomes a named user parameter (box1_length, hole1_d …), so it can be
 // typed again later on the keypad, and the design opens in SolidCraft with the same names.
@@ -126,42 +127,107 @@ const mm = v => {
 function param(name, value) { exec('parameters.add', { name, expression: mm(value) }); return name; }
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const near = (a, b) => Math.abs(a[0] - b[0]) < 1e-6 && Math.abs(a[1] - b[1]) < 1e-6;
 
-// A sketch on the picked face, with the picked point in the sketch's own x, y.
-function faceSketch(face, name) {
-  exec('sketch.create', { plane: { face: face.point }, name });
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const num = v => { const n = Number(String(v).trim().replace(/\s*mm$/, '')); return Number.isFinite(n) ? n : NaN; };
+const r3 = x => Math.round(x * 1000) / 1000;
+const lin = (base, terms) => {   // "base mm + k*param …", leaving out zero terms
+  let s = `${r3(base)} mm`;
+  for (const [k, p] of terms) if (Math.abs(k) > 1e-9) s += ` ${k < 0 ? '-' : '+'} ${Math.abs(k) === 1 ? '' : r3(Math.abs(k)) + '*'}${p}`;
+  return s;
+};
+
+// Open a sketch on the face at `point` and describe the face in the sketch's x, y:
+// frame, outline (as polylines) and the outline's extent. The sketch stays open.
+function openFaceSketch(point, name) {
+  try { exec('sketch.create', { plane: { face: point }, name }); }
+  catch (e) { throw new Error(/plan|flat/i.test(clean(e)) ? 'pick a flat face' : clean(e)); }
   const sk = exec('sketch.inspect');
   const { origin, x_dir, y_dir } = sk.plane;
-  const d = sub(face.point, origin);
-  return [dot(d, x_dir), dot(d, y_dir)];
+  const outline = [];
+  for (const c of sk.curves || []) {
+    if (!c.link || c.construction) continue;
+    if (c.type === 'line') outline.push([c.start_at, c.end_at]);
+    else if (c.center_at && c.radius) {
+      const [cx, cy] = c.center_at, r = c.radius;
+      let a0 = 0, a1 = 2 * Math.PI;
+      if (c.start_at && c.end_at) {
+        a0 = Math.atan2(c.start_at[1] - cy, c.start_at[0] - cx); a1 = Math.atan2(c.end_at[1] - cy, c.end_at[0] - cx);
+        if (a1 <= a0) a1 += 2 * Math.PI;
+      }
+      const n = Math.max(8, Math.ceil((a1 - a0) / (Math.PI / 24))), pts = [];
+      for (let i = 0; i <= n; i++) { const a = a0 + (a1 - a0) * i / n; pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]); }
+      outline.push(pts);
+    } else if (c.start_at && c.end_at) outline.push([c.start_at, c.end_at]);
+  }
+  const all = outline.flat();
+  const bounds = all.length ? [Math.min(...all.map(p => p[0])), Math.max(...all.map(p => p[0])), Math.min(...all.map(p => p[1])), Math.max(...all.map(p => p[1]))] : [-50, 50, -50, 50];
+  const d = sub(point, origin);
+  return { origin, x_dir, y_dir, normal: cross(x_dir, y_dir), outline, bounds: bounds.map(r3), at: [r3(dot(d, x_dir)), r3(dot(d, y_dir))] };
 }
 
-function rectangle(face, t, length, width, sketchName) {
-  const [u, v] = faceSketch(face, sketchName);
-  const r = exec('sketch.rectangle.center', { center: [u, v], corner: [u + (Number(length) / 2 || 5), v + (Number(width) / 2 || 5)], connect: false });
-  exec('sketch.dimension', { entities: [r.sides.bottom], type: 'length', value: `${t}_length = ${mm(length)}` });
-  exec('sketch.dimension', { entities: [r.sides.left], type: 'length', value: `${t}_width = ${mm(width)}` });
-  // pin the centre, so a new size grows evenly round the point you picked
-  const centre = exec('sketch.inspect').points.find(p => r.created.points.includes(p.id) && near(p.at, [u, v]));
-  if (centre) exec('sketch.constraint.fix', { entity: centre.id, fixed: true });
+// The face a sketch tool or hole goes on, for the page to draw its grid and outline.
+function faceJob(point) {
+  const start = undoCount();
+  try { return openFaceSketch(point, 'probe'); }
+  finally { try { exec('sketch.finish'); } catch {} rollBack(start); }
+}
+
+// A shape on a face, placed by its centre's distance from the face's left and bottom edges
+// (`t_x`, `t_y`, parameters, so it can be moved later), then pulled out or pushed in.
+function sketchShape(tool, picks, v) {
+  const face = picks.find(p => p.kind === 'face');
+  if (!face) throw new Error('pick a flat face first');
+  const dist = num(v.distance), thru = v.through === 'yes';
+  if (!thru && !(Math.abs(dist) > 0)) throw new Error('type a height (+ adds material) or a depth (− cuts)');
+  const cut = thru || dist < 0;
+  const t = tag(tool === 'rect' ? (cut ? 'pocket' : 'block') : (cut ? 'cut' : 'boss'));
+  const f = openFaceSketch(face.point, `${t} sketch`);
+  const [u0, , v0] = f.bounds;
+  const x = param(`${t}_x`, v.x), y = param(`${t}_y`, v.y);
+  const centre = [`${r3(u0)} mm + ${x}`, `${r3(v0)} mm + ${y}`];
+  const cu = u0 + (num(v.x) || 0), cv = v0 + (num(v.y) || 0);
+  let curves;
+  if (tool === 'rect') {
+    const r = exec('sketch.rectangle.center', { center: centre, corner: [cu + (num(v.length) / 2 || 5), cv + (num(v.width) / 2 || 5)], connect: false });
+    exec('sketch.dimension', { entities: [r.sides.bottom], type: 'length', value: `${t}_length = ${mm(v.length)}` });
+    exec('sketch.dimension', { entities: [r.sides.left], type: 'length', value: `${t}_width = ${mm(v.width)}` });
+    curves = Object.values(r.sides);
+  } else {
+    const c = exec('sketch.circle.center', { center: centre, diameter: num(v.diameter) || 5, connect: false });
+    exec('sketch.dimension', { entities: [c.curves[0]], type: 'diameter', value: `${t}_d = ${mm(v.diameter)}` });
+    curves = c.curves;
+  }
   exec('sketch.finish');
-  return Object.values(r.sides);
+  const extent = thru ? { through_all: true } : { distance: param(cut ? `${t}_depth` : `${t}_height`, String(Math.abs(dist))) };
+  exec('solid.extrude', { ...extent, direction: cut ? 'negative' : 'positive', operation: cut ? 'cut' : 'join', profiles: [{ curves }], name: t });
+  return t;
 }
 
-function circle(face, t, diameter, sketchName) {
-  const [u, v] = faceSketch(face, sketchName);
-  const c = exec('sketch.circle.center', { center: [u, v], diameter: Number(diameter) || 5, connect: false });
-  exec('sketch.dimension', { entities: [c.curves[0]], type: 'diameter', value: `${t}_d = ${mm(diameter)}` });
-  exec('sketch.constraint.fix', { entity: `${c.curves[0]}.center`, fixed: true });
-  exec('sketch.finish');
-  return c.curves;
+// A hole placed the same way: hole_x, hole_y from the face's left and bottom edges.
+function hole(picks, v) {
+  const face = picks.find(p => p.kind === 'face');
+  if (!face) throw new Error('pick a flat face first');
+  const start = undoCount();
+  let f;
+  try { f = openFaceSketch(face.point, 'probe'); } finally { try { exec('sketch.finish'); } catch {} rollBack(start); }
+  const t = tag('hole');
+  const x = param(`${t}_x`, v.x), y = param(`${t}_y`, v.y);
+  const [u0, , v0] = f.bounds;
+  const position = [0, 1, 2].map(i => lin(f.origin[i] + f.x_dir[i] * u0 + f.y_dir[i] * v0, [[f.x_dir[i], x], [f.y_dir[i], y]]));
+  const p = { position, diameter: param(`${t}_d`, v.diameter), direction: f.normal.map(n => -r3(n)), name: t };
+  if (v.through !== 'yes' && num(v.depth) > 0) p.depth = param(`${t}_depth`, v.depth);
+  exec('solid.hole', p);
+  return t;
 }
 
-const through = v => { const s = String(v ?? '').trim(); return !s || /^(0+\.?0*|through)$/i.test(s); };
+// Where a new standalone part goes: on the grid, beside anything already there.
+function besideX() {
+  const bodies = inspect().bodies || [];
+  return bodies.length ? Math.max(...bodies.map(b => b.bbox.max[0])) + 10 : null;
+}
 
 function addFeature(tool, picks, v) {
-  const face = picks.find(p => p.kind === 'face');
   const faces = picks.filter(p => p.kind === 'face').map(p => p.point);
   const edges = picks.filter(p => p.kind === 'edge').map(p => p.point);
   const need = (what, ok) => { if (!ok) throw new Error(`pick ${what} first`); };
@@ -169,43 +235,20 @@ function addFeature(tool, picks, v) {
   switch (tool) {
     case 'box': {
       t = tag('box');
-      if (!face) {
-        const [l, w, h] = [param(`${t}_length`, v.length), param(`${t}_width`, v.width), param(`${t}_height`, v.height)];
-        // centred on the origin, standing on the grid
-        exec('solid.box', { length: l, width: w, height: h, center: [0, 0, `${h}/2`], name: t, body_name: 'Part' });
-      } else {
-        const curves = rectangle(face, t, v.length, v.width, `${t} sketch`);
-        exec('solid.extrude', { distance: param(`${t}_height`, v.height), direction: 'positive', operation: 'join', profiles: [{ curves }], name: t });
-      }
+      const [l, w, h] = [param(`${t}_length`, v.length), param(`${t}_width`, v.width), param(`${t}_height`, v.height)];
+      const bx = besideX();
+      exec('solid.box', { length: l, width: w, height: h, center: [bx === null ? 0 : `${r3(bx)} mm + ${l}/2`, 0, `${h}/2`], name: t });
       break;
     }
     case 'cylinder': {
       t = tag('cyl');
-      if (!face) {
-        const [d, h] = [param(`${t}_d`, v.diameter), param(`${t}_height`, v.height)];
-        exec('solid.cylinder', { diameter: d, height: h, base: [0, 0, 0], name: t, body_name: 'Part' });
-      } else {
-        const curves = circle(face, t, v.diameter, `${t} sketch`);
-        exec('solid.extrude', { distance: param(`${t}_height`, v.height), direction: 'positive', operation: 'join', profiles: [{ curves }], name: t });
-      }
+      const [d, h] = [param(`${t}_d`, v.diameter), param(`${t}_height`, v.height)];
+      const bx = besideX();
+      exec('solid.cylinder', { diameter: d, height: h, base: [bx === null ? 0 : `${r3(bx)} mm + ${d}/2`, 0, 0], name: t });
       break;
     }
-    case 'pocket': case 'roundcut': {
-      need('a flat face', face);
-      t = tag(tool === 'pocket' ? 'pocket' : 'cut');
-      const curves = tool === 'pocket' ? rectangle(face, t, v.length, v.width, `${t} sketch`) : circle(face, t, v.diameter, `${t} sketch`);
-      const extent = through(v.depth) ? { through_all: true } : { distance: param(`${t}_depth`, v.depth) };
-      exec('solid.extrude', { ...extent, direction: 'negative', operation: 'cut', profiles: [{ curves }], name: t });
-      break;
-    }
-    case 'hole': {
-      need('a point on a face', face);
-      t = tag('hole');
-      const p = { position: face.point, diameter: param(`${t}_d`, v.diameter), name: t };
-      if (!through(v.depth)) p.depth = param(`${t}_depth`, v.depth);
-      exec('solid.hole', p);
-      break;
-    }
+    case 'rect': case 'circle': t = sketchShape(tool, picks, v); break;
+    case 'hole': t = hole(picks, v); break;
     case 'shell': {
       need('the face(s) to leave open', faces.length);
       t = tag('shell');
@@ -327,12 +370,16 @@ function pump() {
     else if (job.type === 'delete' || job.type === 'suppress') { featureOp(job.type, job.feature); changed = true; }
     else if (job.type === 'undo' || job.type === 'redo') { undoRedo(job.type); changed = true; }
     else if (job.type === 'save') postMessage({ type: 'saved', id: job.id, name: designName, text: core.design_json() });
+    else if (job.type === 'face') {
+      try { postMessage({ type: 'face', id: job.id, point: job.point, ...faceJob(job.point) }); }
+      catch (e) { postMessage({ type: 'face', id: job.id, point: job.point, error: clean(e) }); }
+    }
     else if (job.type === 'stl') { const stl = core.stl(); postMessage({ type: 'stl', id: job.id, name: designName, stl }, [stl.buffer]); }
   } catch (e) {
     postMessage({ type: 'error', id: job.id, job: job.type, message: clean(e) });
   }
   // Mesh only when nothing else that changes the part is waiting, so fast typing doesn't pile up.
-  const more = queue.some(j => j.type !== 'save' && j.type !== 'stl');
+  const more = queue.some(j => !['save', 'stl', 'face'].includes(j.type));
   if (changed && !more) {
     try { model(job.id, performance.now() - t0, extra); }
     catch (e) { postMessage({ type: 'error', id: job.id, message: 'mesh: ' + clean(e) }); }

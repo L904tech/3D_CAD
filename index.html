@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>3D_CAD – Phase 2</title>
+<title>3D_CAD – Phase 2b</title>
 <style>
   html, body { margin: 0; height: 100%; background: #1b1e23; color: #e8e8e8; font: 15px system-ui, sans-serif; overflow: hidden; }
   #panel { position: absolute; top: 10px; left: 10px; background: rgba(20,22,26,.92); padding: 12px 14px; border-radius: 8px; width: 340px; z-index: 2; max-height: calc(100% - 100px); overflow: auto; }
@@ -54,7 +54,7 @@
   <h1>3D_CAD</h1>
   <div id="design">Loading engine…</div>
   <div class="row">
-    <button id="new">New part</button>
+    <button id="new">New design</button>
     <button id="open" class="alt">Open…</button>
     <select id="examples"><option value="">Examples…</option><option value="bracket">Bracket</option><option value="open-box">Open box</option></select>
     <input id="file" type="file" accept=".json,application/json" hidden>
@@ -76,7 +76,7 @@
     <div><b id="toolname"></b></div>
     <div class="hint" id="toolhint"></div>
     <table id="toolfields"></table>
-    <div class="row"><button id="toolok">Add</button><button id="toolclear" class="alt">Clear picks</button><button id="toolcancel" class="alt">Cancel</button></div>
+    <div class="row"><button id="toolok">Add</button><button id="toolclear" class="alt">Clear pick</button><button id="toolcancel" class="alt">Cancel</button></div>
   </div>
 
   <h2>Parameters</h2>
@@ -85,7 +85,7 @@
   <h2>Timeline</h2>
   <div id="timeline"></div>
 
-  <div id="help">Pick a tool, click the part to choose a face or edge (picks snap to the grid), type sizes in mm, then <b>Add</b>.
+  <div id="help">Rectangle, Circle and Hole: click a flat face, drag the outline into place (it snaps to the grid on the face) or type From left / From bottom, choose + to pull out or − to push in, then <b>Add</b>.
     Every size becomes a named parameter you can change later. In the headset: wrist keypad on your left hand,
     point the right controller and pull the trigger to press keys or pick the part; grip to grab it, right stick to turn it.</div>
   <div id="log"></div>
@@ -101,18 +101,23 @@ const lines = [];
 function log(s) { lines.unshift(s); $('log').textContent = lines.slice(0, 12).join('\n'); console.log(s); window.__log = lines; }
 
 // ---------------- tools ----------------
-// fields: [key, label, default]; pick: what the tool needs picked
+// fields: [key, label, default, kind?]; pick: what the tool needs picked
+//   place: a flat face, then the shape sits on it and can be dragged about or typed into place
+const PLACE = [['x', 'From left', '10'], ['y', 'From bottom', '10']];
 const TOOLS = {
-  box:      { name: 'Box',        pick: 'face?', fields: [['length', 'Length', '20'], ['width', 'Width', '20'], ['height', 'Height', '10']],
-              hint: 'Pick a face to build on, or Add for a new part on the grid.' },
-  cylinder: { name: 'Cylinder',   pick: 'face?', fields: [['diameter', 'Diameter', '10'], ['height', 'Height', '10']],
-              hint: 'Pick a face to build on, or Add for a new part on the grid.' },
-  pocket:   { name: 'Pocket',     pick: 'face',  fields: [['length', 'Length', '20'], ['width', 'Width', '10'], ['depth', 'Depth (0 = through)', '5']],
-              hint: 'Pick the centre of the pocket on a flat face.' },
-  roundcut: { name: 'Round cut',  pick: 'face',  fields: [['diameter', 'Diameter', '10'], ['depth', 'Depth (0 = through)', '5']],
-              hint: 'Pick the centre of the cut on a flat face.' },
-  hole:     { name: 'Hole',       pick: 'face',  fields: [['diameter', 'Diameter', '3.2'], ['depth', 'Depth (0 = through)', '0']],
-              hint: 'Pick where the hole goes.' },
+  rect:     { name: 'Rectangle',  pick: 'place', shape: 'rect',
+              fields: [...PLACE, ['length', 'Length', '20'], ['width', 'Width', '10'], ['distance', 'Pull + / push −', '-5'], ['through', 'Cut right through', 'no', 'toggle']],
+              hint: 'Pick a flat face, then drag the outline into place. + pulls it out, − pushes it in.' },
+  circle:   { name: 'Circle',     pick: 'place', shape: 'circle',
+              fields: [...PLACE, ['diameter', 'Diameter', '10'], ['distance', 'Pull + / push −', '-5'], ['through', 'Cut right through', 'no', 'toggle']],
+              hint: 'Pick a flat face, then drag the outline into place. + pulls it out, − pushes it in.' },
+  hole:     { name: 'Hole',       pick: 'place', shape: 'hole',
+              fields: [...PLACE, ['diameter', 'Diameter', '3.2'], ['depth', 'Depth', '10'], ['through', 'Right through', 'yes', 'toggle']],
+              hint: 'Pick a flat face, then drag the hole into place.' },
+  box:      { name: 'Box',        pick: 'none',  fields: [['length', 'Length', '20'], ['width', 'Width', '20'], ['height', 'Height', '10']],
+              hint: 'A separate block on the grid, beside the part. To build onto the part, use Rectangle and pull it out.' },
+  cylinder: { name: 'Cylinder',   pick: 'none',  fields: [['diameter', 'Diameter', '10'], ['height', 'Height', '10']],
+              hint: 'A separate cylinder on the grid, beside the part. To build onto the part, use Circle and pull it out.' },
   shell:    { name: 'Shell',      pick: 'faces', fields: [['wall', 'Wall', '2']],
               hint: 'Pick the face(s) to leave open.' },
   fillet:   { name: 'Fillet',     pick: 'edges', fields: [['radius', 'Radius', '2']],
@@ -130,6 +135,8 @@ const state = {
   tool: null,       // tool being set up
   fields: [],       // [{key, label, value}] of that tool
   picks: [],        // [{kind:'face'|'edge', point:[x,y,z] mm, normal?}]
+  face: null,       // the face a Rectangle, Circle or Hole sits on: {point, origin, x_dir, y_dir, normal, outline, bounds}
+  confirmNew: 0,    // when New design was pressed once (it needs a second press)
   snap: 1,          // grid snap in mm: 1, 0.5 or 0 (off)
   feature: null,    // timeline feature opened on the keypad
   selected: 0,      // row chosen on the keypad
@@ -286,6 +293,15 @@ worker.onmessage = ({ data }) => {
   } else if (data.type === 'saved') {
     download(new Blob([data.text], { type: 'application/json' }), `${safe(data.name)}.json`);
     log('Saved design ' + safe(data.name) + '.json');
+  } else if (data.type === 'face') {
+    if (!state.tool || TOOLS[state.tool].pick !== 'place') return;
+    if (data.error) return fail(data.error);
+    state.face = data;
+    // put the shape where you pointed, measured from the face's left and bottom edges
+    const [u0, , v0] = data.bounds;
+    setXY(data.at[0] - u0, data.at[1] - v0);
+    state.error = false; state.message = 'Drag the outline into place, or type From left / From bottom';
+    refresh();
   } else if (data.type === 'stl') {
     const s = sizeOf();
     download(new Blob([data.stl], { type: 'model/stl' }), `${safe(data.name)}${s ? ' ' + s.map(fmt).join('x') + 'mm' : ''}.stl`);
@@ -338,14 +354,14 @@ function downloadStl() { if (state.bodies.length) send({ type: 'stl' }); }
 // ---------------- using a tool ----------------
 function startTool(id) {
   const t = TOOLS[id];
-  state.tool = id; state.picks = [];
-  state.fields = t.fields.map(([key, label, def]) => ({ key, label, value: (lastValues[id] || {})[key] ?? def }));
+  state.tool = id; state.picks = []; state.face = null;
+  state.fields = t.fields.map(([key, label, def, kind]) => ({ key, label, kind: kind || 'mm', value: (key === 'x' || key === 'y' ? null : (lastValues[id] || {})[key]) ?? def }));
   state.tab = 'tools'; state.selected = 0; state.scroll = 0; state.entry = '';
   state.error = false; state.message = t.hint;
   refresh();
 }
 function cancelTool(quiet) {
-  state.tool = null; state.picks = []; state.fields = []; state.entry = '';
+  state.tool = null; state.picks = []; state.fields = []; state.entry = ''; state.face = null; dragging = false;
   if (state.tab === 'tools') { state.selected = 0; state.scroll = 0; }
   hover.visible = false; drawPicks();
   if (!quiet) { state.message = ''; refresh(); }
@@ -353,19 +369,32 @@ function cancelTool(quiet) {
 function applyTool() {
   const id = state.tool; if (!id) return;
   const t = TOOLS[id];
-  if (t.pick === 'face' && !state.picks.length) return fail(t.hint);
+  if (t.pick === 'place' && !state.face) return fail('Pick a flat face first');
   if ((t.pick === 'faces' || t.pick === 'edges') && !state.picks.length) return fail(t.hint);
   const values = Object.fromEntries(state.fields.map(f => [f.key, f.value]));
   lastValues[id] = values;
   busy(`Adding ${t.name.toLowerCase()}`);
-  send({ type: 'tool', tool: id, picks: state.picks.map(p => ({ kind: p.kind, point: p.point })), values });
+  const picks = t.pick === 'place' ? [{ kind: 'face', point: state.face.point }] : state.picks.map(p => ({ kind: p.kind, point: p.point }));
+  send({ type: 'tool', tool: id, picks, values });
 }
 window.__tool = { startTool, applyTool, cancelTool, addPick: p => addPick(p) };
 function setField(i, v) { const f = state.fields[i]; if (f) { f.value = String(v).trim(); refresh(); } }
+const field = k => state.fields.find(f => f.key === k);
+const fnum = k => { const n = parseFloat(field(k)?.value); return Number.isFinite(n) ? n : 0; };
+function setXY(x, y) { field('x').value = fmt(x); field('y').value = fmt(y); }
+function toggleField(i) { const f = state.fields[i]; if (f && f.kind === 'toggle') { f.value = f.value === 'yes' ? 'no' : 'yes'; refresh(); } }
+// New design clears everything, so it needs pressing twice
+function newDesign() {
+  if (performance.now() - state.confirmNew < 4000) { state.confirmNew = 0; newPart(); return; }
+  state.confirmNew = performance.now(); state.error = false;
+  state.message = 'New design clears everything. Press it again to confirm.'; refresh();
+}
 
 function addPick(p) {
   const t = TOOLS[state.tool]; if (!t) return;
-  const want = t.pick.replace('?', '').replace(/s$/, '');
+  if (t.pick === 'place') return placeAt(p);
+  if (t.pick === 'none') return;
+  const want = t.pick.replace(/s$/, '');
   if (p.kind !== want) return;
   if (t.pick.endsWith('s')) {
     // several picks: picking the same face or edge again takes it off
@@ -392,6 +421,117 @@ function drawPicks() {
   }
 }
 
+// ---------------- shapes on a face (Rectangle, Circle, Hole) ----------------
+// Everything here is in the face's own 2D coordinates (u along x_dir, v along y_dir, in mm),
+// the same frame the engine's sketch uses; From left / From bottom are measured from the
+// face's left (lowest u) and bottom (lowest v) edges.
+const faceGroup = new THREE.Group(); modelGroup.add(faceGroup);
+let dragging = false;
+const _n = new THREE.Vector3(), _pl = new THREE.Plane(), _hit = new THREE.Vector3();
+
+function faceUV(p) {   // model point -> [u, v]
+  const f = state.face, d = [p[0] - f.origin[0], p[1] - f.origin[1], p[2] - f.origin[2]];
+  return [d[0] * f.x_dir[0] + d[1] * f.x_dir[1] + d[2] * f.x_dir[2], d[0] * f.y_dir[0] + d[1] * f.y_dir[1] + d[2] * f.y_dir[2]];
+}
+function onFace(p, n) {   // is this pick on the current face's plane?
+  const f = state.face; if (!f) return false;
+  const d = (p[0] - f.origin[0]) * f.normal[0] + (p[1] - f.origin[1]) * f.normal[1] + (p[2] - f.origin[2]) * f.normal[2];
+  return Math.abs(d) < 0.05 && (!n || n[0] * f.normal[0] + n[1] * f.normal[1] + n[2] * f.normal[2] > 0.999);
+}
+// Move the shape's centre to a point on the face, snapped to the grid measured from the face's edges.
+function moveTo(p) {
+  const [u, v] = faceUV(p), [u0, , v0] = state.face.bounds, step = state.snap;
+  let x = u - u0, y = v - v0;
+  if (step) { x = Math.round(x / step) * step; y = Math.round(y / step) * step; }
+  if (fmt(x) === field('x').value && fmt(y) === field('y').value) return;
+  setXY(x, y); state.message = `From left ${fmt(x)} mm, from bottom ${fmt(y)} mm`; refresh();
+}
+function placeAt(pk) {
+  if (onFace(pk.point, pk.normal)) moveTo(pk.point);
+  else { state.face = null; state.message = 'Reading the face…'; refresh(); send({ type: 'face', point: pk.point }); }
+}
+// Where a model-space ray meets the face's plane (for dragging, so you can slide past holes).
+function rayOnFace(worldRay) {
+  const f = state.face; if (!f) return null;
+  modelGroup.updateWorldMatrix(true, false);
+  _inv.copy(modelGroup.matrixWorld).invert();
+  const r = worldRay.clone().applyMatrix4(_inv);
+  _pl.setFromNormalAndCoplanarPoint(_n.fromArray(f.normal), _v.fromArray(f.origin));
+  return r.intersectPlane(_pl, _hit) ? _hit.toArray() : null;
+}
+
+const faceMats = {
+  grid: new THREE.LineBasicMaterial({ color: 0x9fc4ff, transparent: true, opacity: 0.22 }),
+  major: new THREE.LineBasicMaterial({ color: 0x9fc4ff, transparent: true, opacity: 0.55 }),
+  edge: new THREE.LineBasicMaterial({ color: 0x6ea0ff }),
+  shape: new THREE.LineBasicMaterial({ color: 0xffe066, depthTest: false, transparent: true }),
+  dim: new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true }),
+  add: new THREE.MeshBasicMaterial({ color: 0x2fd27a, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false }),
+  cut: new THREE.MeshBasicMaterial({ color: 0xff5a4a, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false }),
+};
+const textCache = new Map();
+function textSprite(text, h = 5) {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+  const g = c.getContext('2d'); g.fillStyle = 'rgba(20,22,26,0.85)'; g.beginPath(); g.roundRect(0, 0, 256, 64, 14); g.fill();
+  g.fillStyle = '#fff'; g.font = 'bold 40px system-ui'; g.textAlign = 'center'; g.fillText(text, 128, 46);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
+  sp.scale.set(h * 4, h, 1); sp.renderOrder = 13; return sp;
+}
+
+function drawFace() {
+  for (const c of [...faceGroup.children]) { c.geometry?.dispose(); c.material?.map?.dispose(); if (c.material?.isSpriteMaterial) c.material.dispose(); faceGroup.remove(c); }
+  const t = TOOLS[state.tool], f = state.face;
+  if (!t || t.pick !== 'place' || !f) return;
+  // the face's frame: u, v on the face, w out of it, lifted a hair so lines show over the surface
+  const m = new THREE.Matrix4().makeBasis(new THREE.Vector3().fromArray(f.x_dir), new THREE.Vector3().fromArray(f.y_dir), new THREE.Vector3().fromArray(f.normal));
+  m.setPosition(new THREE.Vector3().fromArray(f.origin).addScaledVector(new THREE.Vector3().fromArray(f.normal), 0.06));
+  const P = (u, v, w = 0) => new THREE.Vector3(u, v, w).applyMatrix4(m);
+  const add = (pts, mat, order = 0) => { const l = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), mat); l.renderOrder = order; faceGroup.add(l); };
+  const [u0, u1, v0, v1] = f.bounds;
+  // grid: 1 mm (or 5 mm on big faces), every 10 mm stronger, across the face's extent
+  const span = Math.max(u1 - u0, v1 - v0), minor = span > 40 ? 5 : 1, g = [], G = [];
+  for (let x = 0; u0 + x <= u1 + 1e-6; x += minor) (Math.round(x) % 10 === 0 ? G : g).push(P(u0 + x, v0), P(u0 + x, v1));
+  for (let y = 0; v0 + y <= v1 + 1e-6; y += minor) (Math.round(y) % 10 === 0 ? G : g).push(P(u0, v0 + y), P(u1, v0 + y));
+  add(g, faceMats.grid); add(G, faceMats.major);
+  const e = []; for (const pl of f.outline) for (let i = 1; i < pl.length; i++) e.push(P(...pl[i - 1]), P(...pl[i]));
+  add(e, faceMats.edge, 2);
+  // the shape
+  const x = fnum('x'), y = fnum('y'), cu = u0 + x, cv = v0 + y;
+  const shape = new THREE.Shape();
+  if (t.shape === 'rect') {
+    const hl = Math.max(0.1, fnum('length')) / 2, hw = Math.max(0.1, fnum('width')) / 2;
+    shape.moveTo(cu - hl, cv - hw); shape.lineTo(cu + hl, cv - hw); shape.lineTo(cu + hl, cv + hw); shape.lineTo(cu - hl, cv + hw); shape.lineTo(cu - hl, cv - hw);
+  } else shape.absarc(cu, cv, Math.max(0.1, fnum('diameter')) / 2, 0, Math.PI * 2, false);
+  const outline = shape.getPoints(48), o = [];
+  for (let i = 1; i < outline.length; i++) o.push(P(outline[i - 1].x, outline[i - 1].y), P(outline[i].x, outline[i].y));
+  add(o, faceMats.shape, 12);
+  // distances from the left and bottom edges
+  const d = [P(u0, cv), P(cu, cv), P(cu, v0), P(cu, cv), P(cu - 1.5, cv - 1.5), P(cu + 1.5, cv + 1.5), P(cu - 1.5, cv + 1.5), P(cu + 1.5, cv - 1.5)];
+  add(d, faceMats.dim, 12);
+  // labels kept apart: X just above its line, Y off to the side of its line
+  const tx = textSprite(`X ${fmt(x)}`); tx.position.copy(P((u0 + cu) / 2, cv + 4, 3)); faceGroup.add(tx);
+  const ty = textSprite(`Y ${fmt(y)}`); ty.position.copy(P(cu + 12, (v0 + cv) / 2, 3)); faceGroup.add(ty);
+  // what it will do: green pulls out, red cuts in
+  const through = field('through')?.value === 'yes';
+  let depth = t.shape === 'hole' ? -(through ? 0 : fnum('depth')) : fnum('distance');
+  if (through || (t.shape === 'hole' && !depth)) {
+    // right through: as far as the far side of the part
+    let far = 1;
+    for (const b of state.bodies) for (let i = 0; i < 8; i++) {
+      const c = [i & 1 ? b.bbox.max[0] : b.bbox.min[0], i & 2 ? b.bbox.max[1] : b.bbox.min[1], i & 4 ? b.bbox.max[2] : b.bbox.min[2]];
+      far = Math.max(far, (f.origin[0] - c[0]) * f.normal[0] + (f.origin[1] - c[1]) * f.normal[1] + (f.origin[2] - c[2]) * f.normal[2]);
+    }
+    depth = -far;
+  }
+  if (Math.abs(depth) > 0.01) {
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: Math.abs(depth), bevelEnabled: false, curveSegments: 32 });
+    if (depth < 0) geo.scale(1, 1, -1);
+    geo.applyMatrix4(m);
+    const mesh = new THREE.Mesh(geo, depth > 0 ? faceMats.add : faceMats.cut); mesh.renderOrder = 9; faceGroup.add(mesh);
+  }
+}
+
 // What the ray hits on the part, as a pick for the active tool (in model mm).
 const raycaster = new THREE.Raycaster();
 const _inv = new THREE.Matrix4(), _o = new THREE.Vector3(), _d = new THREE.Vector3();
@@ -404,7 +544,9 @@ function pickFromRay(ray) {
   _inv.copy(modelGroup.matrixWorld).invert();
   const p = hit.point.clone().applyMatrix4(_inv);
   const n = hit.face.normal.clone();     // geometry is in model mm, so this is the model normal
+  if (t.pick === 'none') return null;
   if (t.pick.startsWith('edge')) return nearestEdge(solids.find(s => s.mesh === hit.object), p);
+  if (t.pick === 'place') return { kind: 'face', point: p.toArray().map(x => Math.round(x * 1000) / 1000), normal: n.toArray(), raw: true };
   return { kind: 'face', point: snapOnFace(hit.object, p, n).toArray().map(x => Math.round(x * 1000) / 1000), normal: n.toArray() };
 }
 
@@ -459,9 +601,21 @@ function mouseRay(e) {
   mouse.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   raycaster.setFromCamera(mouse, camera); return raycaster.ray.clone();
 }
-renderer.domElement.addEventListener('pointerdown', e => { downAt = [e.clientX, e.clientY]; });
-renderer.domElement.addEventListener('pointermove', e => { if (state.tool && !renderer.xr.isPresenting) showHover(pickFromRay(mouseRay(e))); });
+renderer.domElement.addEventListener('pointerdown', e => {
+  downAt = [e.clientX, e.clientY];
+  // press on the face the shape sits on: drag the shape instead of turning the view
+  if (state.face && TOOLS[state.tool]?.pick === 'place') {
+    const pk = pickFromRay(mouseRay(e));
+    if (pk && onFace(pk.point, pk.normal)) { dragging = true; controls.enabled = false; moveTo(pk.point); }
+  }
+});
+renderer.domElement.addEventListener('pointermove', e => {
+  if (renderer.xr.isPresenting) return;
+  if (dragging) { const p = rayOnFace(mouseRay(e)); if (p) moveTo(p); return; }
+  if (state.tool) showHover(pickFromRay(mouseRay(e)));
+});
 renderer.domElement.addEventListener('pointerup', e => {
+  if (dragging) { dragging = false; controls.enabled = true; downAt = null; return; }
   if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;
   downAt = null;
   if (state.tool) { const pk = pickFromRay(mouseRay(e)); if (pk) addPick(pk); }
@@ -520,19 +674,24 @@ function refresh() {
   if (state.tool) {
     const t = TOOLS[state.tool];
     $('toolname').textContent = t.name;
-    $('toolhint').textContent = t.hint + (state.picks.length ? ` (${state.picks.length} picked)` : '');
+    $('toolhint').textContent = t.pick === 'place' ? (state.face ? 'Drag the outline on the face, or type From left / From bottom.' : 'Click a flat face of the part.') : t.hint + (state.picks.length ? ` (${state.picks.length} picked)` : '');
     const tbl = $('toolfields');
     if (tbl.dataset.tool !== state.tool) {
       tbl.dataset.tool = state.tool; tbl.innerHTML = '';
       state.fields.forEach((f, i) => {
         const tr = tbl.insertRow(); tr.insertCell().textContent = f.label; tr.cells[0].className = 'name';
+        if (f.kind === 'toggle') {
+          const b = document.createElement('button'); b.className = 'alt toggle'; b.dataset.i = i; b.onclick = () => toggleField(i);
+          tr.insertCell().appendChild(b); tr.insertCell(); return;
+        }
         const inp = document.createElement('input'); inp.className = 'expr'; inp.dataset.i = i;
-        inp.onchange = () => setField(i, inp.value);
+        inp.oninput = () => { if (f.key !== 'through') setField(i, inp.value); };
         inp.onkeydown = e => { if (e.key === 'Enter') { setField(i, inp.value); applyTool(); } };
         tr.insertCell().appendChild(inp); tr.insertCell().className = 'unit'; tr.cells[2].textContent = 'mm';
       });
     }
     for (const inp of tbl.querySelectorAll('input')) if (document.activeElement !== inp) inp.value = state.fields[inp.dataset.i]?.value ?? '';
+    for (const b of tbl.querySelectorAll('button.toggle')) { const on = state.fields[b.dataset.i]?.value === 'yes'; b.textContent = on ? 'Yes' : 'No'; b.className = (on ? 'on' : 'alt') + ' toggle'; }
   } else $('toolfields').dataset.tool = '';
   // parameters
   paramTable($('params'), state.params, setParam, p => p.name);
@@ -566,10 +725,11 @@ function refresh() {
   $('msg').className = state.error ? 'err' : '';
   $('undo').disabled = !state.undo; $('redo').disabled = !state.redo;
   $('save').disabled = !state.name; $('stl').disabled = !state.bodies.length;
+  drawFace();
   drawLabel(); drawPad();
 }
 
-$('new').onclick = newPart;
+$('new').onclick = newDesign;
 $('open').onclick = () => $('file').click();
 $('file').onchange = async () => { const f = $('file').files[0]; if (f) openText(await f.text(), f.name); $('file').value = ''; };
 $('examples').onchange = () => { const v = $('examples').value; $('examples').value = ''; if (v) openExample(v); };
@@ -579,7 +739,8 @@ $('stl').onclick = downloadStl;
 $('reset').onclick = () => resetPart();
 $('snap').onclick = () => { cycleSnap(); };
 $('toolok').onclick = () => { for (const i of $('toolfields').querySelectorAll('input')) setField(i.dataset.i, i.value); applyTool(); };
-$('toolclear').onclick = () => { state.picks = []; drawPicks(); refresh(); };
+window.__place = { placeAt, moveTo, faceUV, onFace };
+$('toolclear').onclick = () => { state.picks = []; state.face = null; drawPicks(); refresh(); };
 $('toolcancel').onclick = () => cancelTool();
 function cycleSnap() { state.snap = state.snap === 1 ? 0.5 : state.snap === 0.5 ? 0 : 1; state.message = `Snap ${state.snap ? state.snap + ' mm' : 'off'}`; refresh(); }
 addEventListener('keydown', e => {
@@ -634,7 +795,9 @@ function padMode() {
 function editRows() {
   const m = padMode();
   if (m === 'params') return state.params.map(p => ({ label: p.name, value: p.expression, unit: p.unit, set: v => setParam(p.name, v) }));
-  if (m === 'toolform') return state.fields.map((f, i) => ({ label: f.label, value: f.value, unit: 'mm', set: v => { setField(i, v); state.selected = Math.min(i + 1, state.fields.length - 1); } }));
+  if (m === 'toolform') return state.fields.map((f, i) => f.kind === 'toggle'
+    ? { label: f.label, value: f.value === 'yes' ? 'Yes' : 'No', toggle: () => toggleField(i), set: () => toggleField(i) }
+    : { label: f.label, value: f.value, unit: 'mm', set: v => { setField(i, v); let j = i + 1; while (state.fields[j] && state.fields[j].kind === 'toggle') j++; state.selected = Math.min(j, state.fields.length - 1); } });
   if (m === 'feature') return featureParams(state.feature).map(p => ({ label: p.label || p.name, value: p.expression, unit: p.unit, set: v => setParam(p.name, v) }));
   return [];
 }
@@ -645,12 +808,12 @@ function listRows() {
 }
 function bottomButtons() {
   const m = padMode();
-  if (m === 'toolform') return [['cancel', 'Cancel'], ['clearpicks', 'Clear picks'], ['place', 'Bring here'], ['apply', 'Add']];
+  if (m === 'toolform') return [['cancel', 'Cancel'], ['clearpicks', 'Clear pick'], ['place', 'Bring here'], ['apply', 'Add']];
   if (m === 'feature') { const f = state.timeline.find(t => t.name === state.feature); return [['back', '◀ Back'], ['suppress', f && f.suppressed ? 'Turn on' : 'Turn off'], ['delete', 'Delete'], ['place', 'Bring here']]; }
   return [['undo', 'Undo'], ['redo', 'Redo'], ['place', 'Bring here'], ['stl', 'STL']];
 }
 function gridItems() {
-  return [...TOOL_IDS.map(id => ({ id: 'tool:' + id, label: TOOLS[id].name })), { id: 'snap', label: `Snap ${state.snap ? state.snap + ' mm' : 'off'}` }, { id: 'newpart', label: 'New part' }];
+  return [...TOOL_IDS.map(id => ({ id: 'tool:' + id, label: TOOLS[id].name })), { id: 'snap', label: `Snap ${state.snap ? state.snap + ' mm' : 'off'}` }, { id: 'newpart', label: performance.now() - state.confirmNew < 4000 ? 'Sure? Press again' : 'New design' }];
 }
 
 function drawPad() {
@@ -660,7 +823,8 @@ function drawPad() {
   const m = padMode();
   // heading and message
   c.fillStyle = '#9fc4ff'; c.font = 'bold 38px system-ui';
-  const head = m === 'toolform' ? `${TOOLS[state.tool].name}: ${state.picks.length} picked` : m === 'feature' ? state.feature : state.name || (state.ready ? 'No design open' : `Loading engine ${state.loadPct}%`);
+  const tt = TOOLS[state.tool];
+  const head = m === 'toolform' ? (tt.pick === 'place' ? `${tt.name}: ${state.face ? 'drag it into place' : 'point at a flat face'}` : tt.pick === 'none' ? tt.name : `${tt.name}: ${state.picks.length} picked`) : m === 'feature' ? state.feature : state.name || (state.ready ? 'No design open' : `Loading engine ${state.loadPct}%`);
   c.fillText(clip(c, head, PW - 40), 24, 122);
   c.font = '30px system-ui'; c.fillStyle = state.error ? '#ff8a80' : '#b8c4d0';
   c.fillText(clip(c, state.busy ? 'Building…' : state.message, PW - 40), 24, 166);
@@ -706,7 +870,7 @@ function drawPad() {
       if (k === 'undo') dim = !state.undo;
       if (k === 'redo') dim = !state.redo;
       if (k === 'stl') dim = !state.bodies.length;
-      if (k === 'clearpicks') dim = !state.picks.length;
+      if (k === 'clearpicks') dim = !state.picks.length && !state.face;
       const pressed = id === pressedKey && performance.now() < pressedUntil;
       c.fillStyle = pressed ? '#6ea0ff' : id === hoverKey && !dim ? '#4b5b75' : k === 'apply' ? '#2f9e6a' : k === 'delete' ? '#8a3a3a' : '#343a44';
       roundRect(c, x, y, w, h, 14); c.fill();
@@ -731,12 +895,12 @@ function press(id) {
   if (id.startsWith('tab:')) { state.tab = id.slice(4); state.selected = 0; state.scroll = 0; state.entry = ''; }
   else if (/^r\d$/.test(id)) {
     const i = state.scroll + Number(id[1]); const q = list[i];
-    if (q && q.open) q.open(); else if (q) { state.selected = i; state.entry = ''; }
+    if (q && q.open) q.open(); else if (q && q.toggle) q.toggle(); else if (q) { state.selected = i; state.entry = ''; }
   } else if (/^g\d$/.test(id)) {
     const q = gridItems()[Number(id.slice(1))];
     if (q && q.id.startsWith('tool:')) startTool(q.id.slice(5));
     else if (q && q.id === 'snap') cycleSnap();
-    else if (q && q.id === 'newpart') newPart();
+    else if (q && q.id === 'newpart') newDesign();
   }
   else if (id === 'up') state.scroll = Math.max(0, state.scroll - 1);
   else if (id === 'down') state.scroll = Math.max(0, Math.min(list.length - ROWS, state.scroll + 1));
@@ -747,7 +911,7 @@ function press(id) {
   else if (id === 'clr') state.entry = '';
   else if (id === 'enter') {
     const r = rows[state.selected];
-    if (r && state.entry && state.entry !== '-') { const v = state.entry; state.entry = ''; r.set(v); }
+    if (r && state.entry && state.entry !== '-') { const v = state.entry; state.entry = ''; r.set(v); if (state.selected >= state.scroll + ROWS) state.scroll = state.selected - ROWS + 1; }
     else if (m === 'toolform' && !state.entry) applyTool();   // Enter with nothing typed adds the feature
   }
   else if (/^b\d$/.test(id)) {
@@ -757,7 +921,7 @@ function press(id) {
     else if (k === 'place') resetPart();
     else if (k === 'stl') downloadStl();
     else if (k === 'cancel') cancelTool();
-    else if (k === 'clearpicks') { state.picks = []; drawPicks(); }
+    else if (k === 'clearpicks') { state.picks = []; state.face = null; drawPicks(); }
     else if (k === 'apply') applyTool();
     else if (k === 'back') { state.feature = null; state.selected = 0; state.scroll = 0; }
     else if (k === 'suppress') featureOp('suppress', state.feature);
@@ -827,7 +991,7 @@ for (let i = 0; i < 2; i++) {
   const ray = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]), new THREE.LineBasicMaterial({ color: 0x9fc4ff }));
   ray.scale.z = 0.3; ctl.add(ray);
   const dot = new THREE.Mesh(new THREE.SphereGeometry(0.003), new THREE.MeshBasicMaterial({ color: 0xffffff })); dot.visible = false; scene.add(dot);
-  const hand = { ctl, grip, ray, dot, handedness: '', gamepad: null, holding: false, target: null, pick: null };
+  const hand = { ctl, grip, ray, dot, handedness: '', gamepad: null, holding: false, target: null, pick: null, dragging: false };
   hands.push(hand);
   ctl.addEventListener('connected', e => {
     hand.handedness = e.data.handedness; hand.gamepad = e.data.gamepad || null;
@@ -835,7 +999,14 @@ for (let i = 0; i < 2; i++) {
     if (hand.handedness === 'left' || !pad.mesh.parent) mountPad(hand);
   });
   ctl.addEventListener('disconnected', () => { hand.handedness = ''; hand.gamepad = null; if (pad.mesh.parent === hand.grip) { pad.mesh.removeFromParent(); const o = hands.find(h => h !== hand && h.handedness); if (o) mountPad(o); } });
-  ctl.addEventListener('selectstart', () => { if (hand.target) press(hand.target); else if (hand.pick) addPick(hand.pick); });
+  ctl.addEventListener('selectstart', () => {
+    if (hand.target) return press(hand.target);
+    if (!hand.pick) return;
+    // on the face the shape sits on, holding the trigger drags the shape
+    if (state.face && TOOLS[state.tool]?.pick === 'place' && onFace(hand.pick.point, hand.pick.normal)) { hand.dragging = true; moveTo(hand.pick.point); }
+    else addPick(hand.pick);
+  });
+  ctl.addEventListener('selectend', () => { hand.dragging = false; });
   ctl.addEventListener('squeezestart', () => { hand.holding = true; ctl.attach(holder); });
   ctl.addEventListener('squeezeend', () => { if (hand.holding) { hand.holding = false; scene.attach(holder); } });
 }
@@ -849,6 +1020,7 @@ function mountPad(hand) {
 }
 
 const _m = new THREE.Matrix4(), _ray = new THREE.Ray();
+let stickAt = 0;
 function updateHands(dt) {
   let hoverK = null, hoverPick = null;
   for (const h of hands) {
@@ -860,6 +1032,11 @@ function updateHands(dt) {
       _ray.origin.setFromMatrixPosition(h.ctl.matrixWorld);
       _ray.direction.set(0, 0, -1).applyMatrix4(_m);
       raycaster.ray.copy(_ray);
+      if (h.dragging) {
+        const p = rayOnFace(_ray);
+        if (p) { moveTo(p); h.ray.scale.z = new THREE.Vector3().fromArray(p).applyMatrix4(modelGroup.matrixWorld).distanceTo(_ray.origin); }
+        continue;
+      }
       const hit = pad.mesh.visible ? raycaster.intersectObject(pad.mesh, false)[0] : null;
       if (hit && hit.distance < 0.6) {
         h.target = keyAt(hit.uv); hoverK = h.target || hoverK;
@@ -877,6 +1054,18 @@ function updateHands(dt) {
     // right thumbstick turns the part
     const ax = h.gamepad && h.gamepad.axes;
     if (ax && h.handedness === 'right' && ax.length >= 4 && Math.abs(ax[2]) > 0.2) holder.rotateY(-ax[2] * 1.8 * dt);
+    // right thumbstick up/down: pull the shape out / push it in, 1 mm a step (hole: deeper / shallower)
+    if (ax && h.handedness === 'right' && ax.length >= 4 && state.face && Math.abs(ax[3]) > 0.6 && Math.abs(ax[3]) > Math.abs(ax[2])) {
+      const now = performance.now();
+      if (now - stickAt > 160) {
+        stickAt = now;
+        const t = TOOLS[state.tool], k = t.shape === 'hole' ? 'depth' : 'distance', up = ax[3] < 0 ? 1 : -1;
+        let v = fnum(k) + (t.shape === 'hole' ? -up : up);
+        if (t.shape === 'hole') v = Math.max(1, v); else if (v === 0) v += up;
+        const th = field('through'); if (th) th.value = 'no';
+        field(k).value = fmt(v); state.message = `${field(k).label} ${fmt(v)} mm`; refresh();
+      }
+    }
   }
   showHover(hoverPick);
   if (hoverK !== hoverKey) { hoverKey = hoverK; drawPad(); }

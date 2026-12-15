@@ -14,26 +14,37 @@ Open the page, wait for the engine to download (about 63 MB the first time; the 
 after that), and the open-box example appears at true size. `?new` in the address starts with an
 empty part instead, and `?example=bracket` opens the bracket.
 
-**Tools**
+**Drawing on a face, then pushing or pulling** (Rectangle, Circle, Hole)
+
+1. Choose the tool and pick a flat face. A grid appears on that face, with the face's edges
+   outlined, and the shape's outline sits where you pointed.
+2. Move it: drag it on the face (mouse, or hold the trigger in VR), snapping to the grid, or type
+   **From left** and **From bottom**: the distance of its centre from the face's left and bottom
+   edges, shown on the face as X and Y.
+3. Set the size and **Pull + / push −**: a positive number pulls the shape out (adds material, shown
+   green), a negative one pushes it in (cuts, shown red). **Cut right through** cuts through the
+   whole part. In VR the right thumbstick up/down pulls or pushes 1 mm a step.
+4. **Add**. The position is kept as parameters too (`pocket1_x`, `pocket1_y` …), so a feature can be
+   moved later by typing new values.
 
 | Tool | Pick | Sizes (mm) |
 |---|---|---|
-| Box | a face to build on, or nothing for a new part on the grid | length, width, height |
-| Cylinder | a face to build on, or nothing for a new part on the grid | diameter, height |
-| Pocket | the centre, on a flat face | length, width, depth (0 = right through) |
-| Round cut | the centre, on a flat face | diameter, depth (0 = right through) |
-| Hole | where it goes, on a face | diameter, depth (0 = right through) |
+| Rectangle | a flat face | from left, from bottom, length, width, pull/push or right through |
+| Circle | a flat face | from left, from bottom, diameter, pull/push or right through |
+| Hole | a flat face | from left, from bottom, diameter, depth or right through |
+| Box | nothing: a separate block on the grid, beside the part | length, width, height |
+| Cylinder | nothing: a separate cylinder on the grid, beside the part | diameter, height |
 | Shell | the face(s) to leave open | wall |
 | Fillet | the edge(s) to round | radius |
 | Chamfer | the edge(s) to bevel | size |
 
-- Picks on faces square to an axis snap to a 1 mm grid; **Snap** switches to 0.5 mm or off.
-  Picking a face or edge again takes it off the list.
-- Every size a tool makes becomes a named parameter (`box1_length`, `pocket1_depth`, `hole1_d` …),
-  so you can change it later and the part rebuilds. If a value can't be built, the old value is
-  put back and the reason is shown.
-- **Timeline** lists the features. Choose one to change its sizes, switch it off and on
-  (suppress), or delete it (its sketch and unused parameters go with it).
+- **Snap** switches between 1 mm, 0.5 mm and off. For Shell, Fillet and Chamfer, picking a face or
+  edge again takes it off the list.
+- **New design** clears everything, so it needs pressing twice.
+- Every size a tool makes becomes a named parameter, so you can change it later and the part
+  rebuilds. If a value can't be built, the old value is put back and the reason is shown.
+- **Timeline** lists the features. Choose one to change its sizes or position, switch it off and
+  on (suppress), or delete it (its sketch and unused parameters go with it).
 - **Undo / Redo** work in whole steps (one tool, one change).
 - **Save design** writes a SolidCraft design file, which opens in SolidCraft with its timeline and
   parameters; **STL** downloads the part for your slicer, named with its size.
@@ -41,7 +52,7 @@ empty part instead, and `?example=bracket` opens the bracket.
   SolidCraft's `examples/*.json`, and add features to it.
 
 **On a PC:** choose a tool, click the part to pick, type the sizes, then **Add** (or Enter).
-A drag still turns the view. Ctrl+Z / Ctrl+Shift+Z undo and redo.
+A drag on the shape's face moves the shape; a drag anywhere else turns the view. Ctrl+Z / Ctrl+Shift+Z undo and redo.
 
 **On the Quest 3** (**Enter VR** or **Passthrough (AR)**)
 
@@ -49,7 +60,8 @@ A drag still turns the view. Ctrl+Z / Ctrl+Shift+Z undo and redo.
 - **Wrist keypad** on your left hand, with three pages: **Sizes** (the parameters), **Tools** and
   **Timeline**. Point with the right controller and pull the trigger to press.
 - With a tool chosen, point the right controller at the part: a white ring or line shows what
-  you'd pick, and the trigger picks it (green). Type each size and press **Enter** (it moves on
+  you'd pick, and the trigger picks it. For Rectangle, Circle and Hole, hold the trigger on the face
+  to drag the shape about. Type each size and press **Enter** (it moves on
   to the next size); Enter with nothing typed, or **Add**, builds it.
 - **Grip** (either hand): grab the part. **Right thumbstick:** turn it. **Bring here** puts it back
   in front of you.
