@@ -3,26 +3,40 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>3D_CAD – Phase 1</title>
+<title>3D_CAD – Phase 2</title>
 <style>
   html, body { margin: 0; height: 100%; background: #1b1e23; color: #e8e8e8; font: 15px system-ui, sans-serif; overflow: hidden; }
-  #panel { position: absolute; top: 10px; left: 10px; background: rgba(20,22,26,.9); padding: 12px 14px; border-radius: 8px; width: 320px; z-index: 2; max-height: calc(100% - 100px); overflow: auto; }
+  #panel { position: absolute; top: 10px; left: 10px; background: rgba(20,22,26,.92); padding: 12px 14px; border-radius: 8px; width: 340px; z-index: 2; max-height: calc(100% - 100px); overflow: auto; }
   #panel h1 { font-size: 16px; margin: 0 0 2px; }
+  #panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #8894a3; margin: 12px 0 4px; }
   #design { color: #9fc4ff; margin-bottom: 8px; }
   .row { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
   button, select { background: #3d7be0; color: #fff; border: 0; border-radius: 5px; padding: 6px 10px; font-size: 14px; cursor: pointer; }
+  button.alt { background: #343a44; }
+  button.on { background: #2f9e6a; }
   button:disabled { background: #444a55; color: #999; cursor: default; }
   select { background: #2a2e35; border: 1px solid #444; }
-  table { width: 100%; border-collapse: collapse; margin: 6px 0; }
+  #tools button { width: calc(50% - 3px); }
+  table { width: 100%; border-collapse: collapse; margin: 4px 0; }
   td { padding: 3px 2px; }
   td.name { color: #cfd8e3; }
-  td.unit { color: #8894a3; width: 30px; }
-  input.expr { width: 120px; background: #2a2e35; color: #fff; border: 1px solid #444; border-radius: 4px; padding: 4px 6px; font-size: 15px; }
+  td.unit { color: #8894a3; width: 40px; font-size: 12px; }
+  input.expr { width: 110px; background: #2a2e35; color: #fff; border: 1px solid #444; border-radius: 4px; padding: 4px 6px; font-size: 15px; }
   input.expr.pending { border-color: #e0a33d; }
+  #toolform { background: #23272e; border-radius: 6px; padding: 8px; margin: 6px 0; display: none; }
+  #toolform .hint { color: #e0c070; font-size: 13px; }
+  #timeline div.feat { display: flex; align-items: center; gap: 6px; padding: 3px 4px; border-radius: 4px; cursor: pointer; }
+  #timeline div.feat:hover { background: #262a31; }
+  #timeline div.feat.sel { background: #2f4a7a; }
+  #timeline div.feat span.n { flex: 1; }
+  #timeline div.feat.err span.n { color: #ff8a80; }
+  #timeline div.feat.sup span.n { color: #6a7280; text-decoration: line-through; }
+  #timeline button { padding: 2px 7px; font-size: 12px; }
+  #featparams { margin: 2px 0 6px 16px; }
   #size { color: #b8c4d0; font-size: 13px; margin: 4px 0; }
   #msg { font-size: 13px; margin: 6px 0; min-height: 18px; }
   #msg.err { color: #ff8a80; }
-  #log { font: 12px ui-monospace, monospace; white-space: pre-wrap; margin-top: 6px; max-height: 110px; overflow: auto; color: #8894a3; }
+  #log { font: 12px ui-monospace, monospace; white-space: pre-wrap; margin-top: 6px; max-height: 90px; overflow: auto; color: #8894a3; }
   #help { font-size: 12px; color: #8894a3; margin-top: 8px; line-height: 1.4; }
   #xrbuttons { position: absolute; bottom: 20px; width: 100%; display: flex; justify-content: center; gap: 12px; z-index: 2; }
   #xrbuttons button { font-size: 16px; padding: 10px 16px; }
@@ -40,25 +54,40 @@
   <h1>3D_CAD</h1>
   <div id="design">Loading engine…</div>
   <div class="row">
-    <button id="open">Open design…</button>
+    <button id="new">New part</button>
+    <button id="open" class="alt">Open…</button>
     <select id="examples"><option value="">Examples…</option><option value="bracket">Bracket</option><option value="open-box">Open box</option></select>
     <input id="file" type="file" accept=".json,application/json" hidden>
   </div>
-  <table id="params"></table>
   <div id="size"></div>
   <div id="msg"></div>
   <div class="row">
-    <button id="undo" disabled>Undo</button>
-    <button id="redo" disabled>Redo</button>
-    <button id="reset">Reset view</button>
-  </div>
-  <div class="row">
+    <button id="undo" class="alt" disabled>Undo</button>
+    <button id="redo" class="alt" disabled>Redo</button>
+    <button id="reset" class="alt">Reset view</button>
     <button id="save" disabled>Save design</button>
-    <button id="stl" disabled>Download STL</button>
+    <button id="stl" disabled>STL</button>
   </div>
-  <div id="help">Type a value in mm (or an expression like <code>width/2</code>) and press Enter.
-    Open or drop a SolidCraft design (.json). In the headset: wrist keypad on your left hand,
-    point and pull the right trigger to press keys, grip to grab the part, right stick to turn it.</div>
+
+  <h2>Add a feature</h2>
+  <div class="row" id="tools"></div>
+  <div class="row"><button id="snap" class="alt"></button></div>
+  <div id="toolform">
+    <div><b id="toolname"></b></div>
+    <div class="hint" id="toolhint"></div>
+    <table id="toolfields"></table>
+    <div class="row"><button id="toolok">Add</button><button id="toolclear" class="alt">Clear picks</button><button id="toolcancel" class="alt">Cancel</button></div>
+  </div>
+
+  <h2>Parameters</h2>
+  <table id="params"></table>
+
+  <h2>Timeline</h2>
+  <div id="timeline"></div>
+
+  <div id="help">Pick a tool, click the part to choose a face or edge (picks snap to the grid), type sizes in mm, then <b>Add</b>.
+    Every size becomes a named parameter you can change later. In the headset: wrist keypad on your left hand,
+    point the right controller and pull the trigger to press keys or pick the part; grip to grab it, right stick to turn it.</div>
   <div id="log"></div>
 </div>
 <div id="xrbuttons"></div>
@@ -66,24 +95,51 @@
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 
 const $ = id => document.getElementById(id);
 const lines = [];
 function log(s) { lines.unshift(s); $('log').textContent = lines.slice(0, 12).join('\n'); console.log(s); window.__log = lines; }
 
+// ---------------- tools ----------------
+// fields: [key, label, default]; pick: what the tool needs picked
+const TOOLS = {
+  box:      { name: 'Box',        pick: 'face?', fields: [['length', 'Length', '20'], ['width', 'Width', '20'], ['height', 'Height', '10']],
+              hint: 'Pick a face to build on, or Add for a new part on the grid.' },
+  cylinder: { name: 'Cylinder',   pick: 'face?', fields: [['diameter', 'Diameter', '10'], ['height', 'Height', '10']],
+              hint: 'Pick a face to build on, or Add for a new part on the grid.' },
+  pocket:   { name: 'Pocket',     pick: 'face',  fields: [['length', 'Length', '20'], ['width', 'Width', '10'], ['depth', 'Depth (0 = through)', '5']],
+              hint: 'Pick the centre of the pocket on a flat face.' },
+  roundcut: { name: 'Round cut',  pick: 'face',  fields: [['diameter', 'Diameter', '10'], ['depth', 'Depth (0 = through)', '5']],
+              hint: 'Pick the centre of the cut on a flat face.' },
+  hole:     { name: 'Hole',       pick: 'face',  fields: [['diameter', 'Diameter', '3.2'], ['depth', 'Depth (0 = through)', '0']],
+              hint: 'Pick where the hole goes.' },
+  shell:    { name: 'Shell',      pick: 'faces', fields: [['wall', 'Wall', '2']],
+              hint: 'Pick the face(s) to leave open.' },
+  fillet:   { name: 'Fillet',     pick: 'edges', fields: [['radius', 'Radius', '2']],
+              hint: 'Pick the edge(s) to round.' },
+  chamfer:  { name: 'Chamfer',    pick: 'edges', fields: [['size', 'Size', '1']],
+              hint: 'Pick the edge(s) to bevel.' },
+};
+const lastValues = {};   // each tool remembers what you typed last time
+
 // ---------------- state ----------------
 const state = {
-  ready: false, name: '', params: [], bodies: [], undo: 0, redo: 0,
-  stl: null, busy: false, message: '', error: false, loadPct: 0,
-  selected: 0,      // parameter chosen on the wrist keypad
+  ready: false, name: '', params: [], all: [], bodies: [], timeline: [], undo: 0, redo: 0,
+  busy: false, message: '', error: false, loadPct: 0,
+  tab: 'tools',     // wrist keypad page: params | tools | timeline
+  tool: null,       // tool being set up
+  fields: [],       // [{key, label, value}] of that tool
+  picks: [],        // [{kind:'face'|'edge', point:[x,y,z] mm, normal?}]
+  snap: 1,          // grid snap in mm: 1, 0.5 or 0 (off)
+  feature: null,    // timeline feature opened on the keypad
+  selected: 0,      // row chosen on the keypad
   entry: '',        // what's been typed on the keypad
-  scroll: 0,        // first parameter row shown on the keypad
+  scroll: 0,        // first row shown on the keypad
 };
 window.__state = state;
 
 // ---------------- scene (metres; the model is in mm, scaled 1:1000 = true size) ----------------
-const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
 renderer.xr.enabled = true;
@@ -104,22 +160,49 @@ const partGroup = new THREE.Group();
 partGroup.scale.setScalar(0.001);             // mm -> m
 partGroup.rotation.x = -Math.PI / 2;          // CAD Z-up -> three Y-up
 holder.add(partGroup);
-const material = new THREE.MeshStandardMaterial({ color: 0xd9822b, metalness: 0.1, roughness: 0.55, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+const modelGroup = new THREE.Group();         // in the design's own mm coordinates
+partGroup.add(modelGroup);
+const material = new THREE.MeshStandardMaterial({ color: 0xd9822b, metalness: 0.1, roughness: 0.55, flatShading: true, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
 const edgeMaterial = new THREE.LineBasicMaterial({ color: 0x3a2410 });
-let mesh = null, edges = null;
+let solids = [];                              // [{mesh, edges, segs}] one per body
 
-// size label floating over the part
+// picks and hover markers (in model mm)
+const markerGroup = new THREE.Group(); modelGroup.add(markerGroup);
+const pickMat = new THREE.MeshBasicMaterial({ color: 0x2fd27a, depthTest: false, transparent: true });
+const hoverMat = new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true, opacity: 0.8 });
+const pickLineMat = new THREE.LineBasicMaterial({ color: 0x2fd27a, depthTest: false, transparent: true });
+const hoverLineMat = new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true });
+const hover = new THREE.Group(); hover.renderOrder = 10; modelGroup.add(hover);
+const hoverDot = new THREE.Mesh(new THREE.SphereGeometry(1.6, 12, 8), hoverMat); hoverDot.renderOrder = 10; hover.add(hoverDot);
+const hoverRing = new THREE.Mesh(new THREE.RingGeometry(3, 4, 32), hoverMat); hoverRing.renderOrder = 10; hover.add(hoverRing);
+const hoverEdge = new THREE.Line(new THREE.BufferGeometry(), hoverLineMat); hoverEdge.renderOrder = 10; hover.add(hoverEdge);
+hover.visible = false;
+
+// size label: floats above the part and always turns to face you
 const label = makeCanvasPlane(1024, 192, 0.16, 0.03);
-holder.add(label.mesh);
+label.mesh.renderOrder = 5;
+scene.add(label.mesh);
 function drawLabel() {
   const { ctx: c, w, h } = label;
   c.clearRect(0, 0, w, h); c.fillStyle = 'rgba(20,22,26,0.85)'; roundRect(c, 0, 0, w, h, 30); c.fill();
   const box = sizeOf();
   c.fillStyle = state.error ? '#ff8a80' : '#fff'; c.font = 'bold 60px system-ui';
-  c.fillText(state.error ? 'Kept last good part' : box ? `${fmt(box[0])} × ${fmt(box[1])} × ${fmt(box[2])} mm` : state.name || 'Loading…', 30, 80);
-  c.fillStyle = '#9fc4ff'; c.font = '44px system-ui';
+  c.fillText(clip(c, state.error ? 'Kept last good part' : box ? `${fmt(box[0])} × ${fmt(box[1])} × ${fmt(box[2])} mm` : state.name || 'Loading…', w - 60), 30, 80);
+  c.fillStyle = state.error ? '#ffb3ab' : '#9fc4ff'; c.font = '44px system-ui';
   c.fillText(clip(c, state.busy ? 'Building…' : state.message || state.name, w - 60), 30, 155);
   label.tex.needsUpdate = true;
+}
+const _box = new THREE.Box3(), _b2 = new THREE.Box3(), _v = new THREE.Vector3(), _q = new THREE.Quaternion();
+function placeLabel(cam) {
+  _box.makeEmpty();
+  for (const s of solids) { if (!s.mesh.geometry.boundingBox) s.mesh.geometry.computeBoundingBox(); _b2.copy(s.mesh.geometry.boundingBox).applyMatrix4(s.mesh.matrixWorld); _box.union(_b2); }
+  if (_box.isEmpty()) holder.getWorldPosition(_v); else { _box.getCenter(_v); _v.y = _box.max.y; }
+  // keep it a steady size to the eye: about 11 cm wide at arm's length, smaller up close
+  cam.getWorldPosition(_o);
+  const k = Math.min(1, Math.max(0.2, _o.distanceTo(_v) / 0.6));
+  label.mesh.scale.setScalar(k);
+  label.mesh.position.copy(_v); label.mesh.position.y += 0.012 + 0.018 * k;
+  cam.getWorldQuaternion(_q); label.mesh.quaternion.copy(_q);
 }
 
 function makeCanvasPlane(w, h, mw, mh) {
@@ -129,7 +212,7 @@ function makeCanvasPlane(w, h, mw, mh) {
   return { canvas, ctx: canvas.getContext('2d'), tex, mesh, w, h };
 }
 function roundRect(c, x, y, w, h, r) { c.beginPath(); c.roundRect(x, y, w, h, r); }
-function clip(c, s, max) { s = String(s || ''); while (s.length > 1 && c.measureText(s).width > max) s = s.slice(0, -2) + '…'; return s; }
+function clip(c, s, max) { s = String(s ?? ''); while (s.length > 1 && c.measureText(s).width > max) s = s.slice(0, -2) + '…'; return s; }
 const fmt = v => (Math.round(v * 100) / 100).toString();
 
 function sizeOf() {
@@ -140,23 +223,39 @@ function sizeOf() {
 }
 
 // ---------------- engine (in a background worker, so the headset never freezes) ----------------
-const loader = new STLLoader();
 const worker = new Worker(new URL('./engine-worker.js', import.meta.url), { type: 'module' });
 let nextId = 1;
 const send = msg => { worker.postMessage({ ...msg, id: nextId++ }); };
 
-function showMesh(bytes) {
-  const geo = loader.parse(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-  geo.computeVertexNormals();
-  geo.computeBoundingBox();
-  const c = new THREE.Vector3(); geo.boundingBox.getCenter(c); geo.translate(-c.x, -c.y, -geo.boundingBox.min.z);
-  const eg = new THREE.EdgesGeometry(geo, 25);
-  if (!mesh) { mesh = new THREE.Mesh(geo, material); edges = new THREE.LineSegments(eg, edgeMaterial); partGroup.add(mesh, edges); }
-  else { mesh.geometry.dispose(); edges.geometry.dispose(); mesh.geometry = geo; edges.geometry = eg; }
+// Show the engine's meshes. The design's own coordinates are kept (no re-centring after each
+// edit, so the part doesn't jump about); only opening a design moves it to stand on the grid.
+function showMeshes(list, recentre) {
+  for (const s of solids) { s.mesh.geometry.dispose(); s.edges.geometry.dispose(); modelGroup.remove(s.mesh, s.edges); }
+  solids = [];
+  let tris = 0;
+  for (const m of list) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(m.positions, 3));
+    g.setIndex(new THREE.BufferAttribute(m.index, 1));
+    const geo = g.toNonIndexed(); g.dispose();
+    geo.computeVertexNormals(); geo.computeBoundingBox(); geo.computeBoundingSphere();
+    const eg = new THREE.EdgesGeometry(geo, 25);
+    const mesh = new THREE.Mesh(geo, material), edges = new THREE.LineSegments(eg, edgeMaterial);
+    modelGroup.add(mesh, edges);
+    solids.push({ mesh, edges, segs: eg.attributes.position.array });
+    tris += geo.attributes.position.count / 3;
+  }
+  if (recentre) {
+    const s = state.bodies;
+    if (s.length) {
+      const min = [0, 1, 2].map(i => Math.min(...s.map(b => b.bbox.min[i]))), max = [0, 1, 2].map(i => Math.max(...s.map(b => b.bbox.max[i])));
+      modelGroup.position.set(-(min[0] + max[0]) / 2, -(min[1] + max[1]) / 2, -min[2]);
+    } else modelGroup.position.set(0, 0, 0);
+  }
   const s = sizeOf();
-  label.mesh.position.set(0, (s ? s[2] : 30) / 1000 + 0.03, 0);
   grid.scale.setScalar(s ? Math.max(1, Math.ceil(Math.max(s[0], s[1]) * 1.4 / 200)) : 1);
-  return geo.attributes.position.count / 3;
+  drawPicks();
+  return tris;
 }
 
 worker.onmessage = ({ data }) => {
@@ -171,18 +270,26 @@ worker.onmessage = ({ data }) => {
   } else if (data.type === 'busy') {
     // more edits waiting; the part is shown once they're all done
   } else if (data.type === 'model') {
-    const firstOfDesign = state.name !== data.name || state.params.map(p => p.name).join() !== data.params.map(p => p.name).join();
-    Object.assign(state, { name: data.name, params: data.params, bodies: data.bodies, undo: data.undo, redo: data.redo, stl: data.stl, busy: false, error: false });
-    if (firstOfDesign) { state.selected = 0; state.scroll = 0; state.entry = ''; }
-    const tris = showMesh(data.stl);
-    if (firstOfDesign && !renderer.xr.isPresenting) resetPart();
-    state.message = data.problems.length ? 'Warning: ' + data.problems[0] : `Rebuilt in ${(data.rebuild + data.mesh).toFixed(0)} ms`;
+    Object.assign(state, { name: data.name, params: data.params, all: data.all, bodies: data.bodies, timeline: data.timeline,
+                           undo: data.undo, redo: data.redo, busy: false, error: false });
+    if (data.opened) { state.selected = 0; state.scroll = 0; state.entry = ''; state.feature = null; cancelTool(true); }
+    if (data.added) { cancelTool(true); }
+    if (state.feature && !state.timeline.some(t => t.name === state.feature)) state.feature = null;
+    const tris = showMeshes(data.meshes, data.opened);
+    if (data.opened && !renderer.xr.isPresenting) resetPart();
+    state.message = data.problems.length ? 'Warning: ' + data.problems[0]
+      : data.added ? `Added ${data.added} in ${(data.rebuild + data.mesh).toFixed(0)} ms`
+      : data.bodies.length ? `Rebuilt in ${(data.rebuild + data.mesh).toFixed(0)} ms` : 'Empty part: choose Box or Cylinder to start';
     log(`${data.name}: rebuild ${data.rebuild.toFixed(0)} ms · mesh ${data.mesh.toFixed(0)} ms · ${tris} triangles`);
     window.__models = (window.__models || 0) + 1;
     refresh();
   } else if (data.type === 'saved') {
     download(new Blob([data.text], { type: 'application/json' }), `${safe(data.name)}.json`);
     log('Saved design ' + safe(data.name) + '.json');
+  } else if (data.type === 'stl') {
+    const s = sizeOf();
+    download(new Blob([data.stl], { type: 'model/stl' }), `${safe(data.name)}${s ? ' ' + s.map(fmt).join('x') + 'mm' : ''}.stl`);
+    log('Downloaded STL'); window.__stlBytes = data.stl.byteLength;
   } else if (data.type === 'error') {
     state.busy = false; state.error = true; state.message = data.message;
     log('ERROR: ' + data.message); window.__error = data.message;
@@ -202,8 +309,9 @@ async function openExample(id) {
   const res = await fetch(`examples/${id}.json`);
   openText(await res.text(), id);
 }
+function newPart() { busy('New part'); send({ type: 'new', name: 'New part' }); }
 function setParam(name, typed) {
-  const p = state.params.find(q => q.name === name);
+  const p = state.all.find(q => q.name === name);
   if (!p) return;
   let expr = String(typed).trim();
   if (!expr) return;
@@ -214,6 +322,10 @@ function setParam(name, typed) {
 }
 window.setParam = setParam;
 function fail(msg) { state.error = true; state.message = msg; log('ERROR: ' + msg); refresh(); }
+function undo() { if (state.undo) { busy('Undo'); send({ type: 'undo' }); } }
+function redo() { if (state.redo) { busy('Redo'); send({ type: 'redo' }); } }
+function featureOp(type, feature) { busy(`${type === 'delete' ? 'Deleting' : 'Suppressing'} ${feature}`); send({ type, feature }); }
+window.__featureOp = featureOp;
 
 const safe = s => String(s || 'design').replace(/[^\w\- ]+/g, '_').trim() || 'design';
 function download(blob, filename) {
@@ -221,58 +333,260 @@ function download(blob, filename) {
   a.href = URL.createObjectURL(blob); a.download = filename; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
-function downloadStl() {
-  if (!state.stl) return;
-  const s = sizeOf();
-  download(new Blob([state.stl], { type: 'model/stl' }), `${safe(state.name)}${s ? ' ' + s.map(fmt).join('x') + 'mm' : ''}.stl`);
+function downloadStl() { if (state.bodies.length) send({ type: 'stl' }); }
+
+// ---------------- using a tool ----------------
+function startTool(id) {
+  const t = TOOLS[id];
+  state.tool = id; state.picks = [];
+  state.fields = t.fields.map(([key, label, def]) => ({ key, label, value: (lastValues[id] || {})[key] ?? def }));
+  state.tab = 'tools'; state.selected = 0; state.scroll = 0; state.entry = '';
+  state.error = false; state.message = t.hint;
+  refresh();
+}
+function cancelTool(quiet) {
+  state.tool = null; state.picks = []; state.fields = []; state.entry = '';
+  if (state.tab === 'tools') { state.selected = 0; state.scroll = 0; }
+  hover.visible = false; drawPicks();
+  if (!quiet) { state.message = ''; refresh(); }
+}
+function applyTool() {
+  const id = state.tool; if (!id) return;
+  const t = TOOLS[id];
+  if (t.pick === 'face' && !state.picks.length) return fail(t.hint);
+  if ((t.pick === 'faces' || t.pick === 'edges') && !state.picks.length) return fail(t.hint);
+  const values = Object.fromEntries(state.fields.map(f => [f.key, f.value]));
+  lastValues[id] = values;
+  busy(`Adding ${t.name.toLowerCase()}`);
+  send({ type: 'tool', tool: id, picks: state.picks.map(p => ({ kind: p.kind, point: p.point })), values });
+}
+window.__tool = { startTool, applyTool, cancelTool, addPick: p => addPick(p) };
+function setField(i, v) { const f = state.fields[i]; if (f) { f.value = String(v).trim(); refresh(); } }
+
+function addPick(p) {
+  const t = TOOLS[state.tool]; if (!t) return;
+  const want = t.pick.replace('?', '').replace(/s$/, '');
+  if (p.kind !== want) return;
+  if (t.pick.endsWith('s')) {
+    // several picks: picking the same face or edge again takes it off
+    const i = state.picks.findIndex(q => q.point.every((x, k) => Math.abs(x - p.point[k]) < 0.6));
+    if (i >= 0) state.picks.splice(i, 1); else state.picks.push(p);
+  } else state.picks = [p];
+  state.error = false;
+  state.message = `${state.picks.length} picked` + (p.kind === 'face' ? ` at ${p.point.map(fmt).join(', ')} mm` : '');
+  drawPicks(); refresh();
 }
 
+function drawPicks() {
+  for (const c of [...markerGroup.children]) { c.geometry.dispose(); markerGroup.remove(c); }
+  for (const p of state.picks) {
+    if (p.kind === 'face') {
+      const m = new THREE.Mesh(new THREE.SphereGeometry(1.8, 12, 8), pickMat); m.position.fromArray(p.point); m.renderOrder = 11; markerGroup.add(m);
+      const r = new THREE.Mesh(new THREE.RingGeometry(3.2, 4.4, 32), pickMat); r.position.fromArray(p.point);
+      faceAlong(r, p.normal); r.renderOrder = 11; markerGroup.add(r);
+    } else {
+      const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(p.seg.map(a => new THREE.Vector3().fromArray(a))), pickLineMat);
+      l.renderOrder = 11; markerGroup.add(l);
+      const m = new THREE.Mesh(new THREE.SphereGeometry(1.4, 10, 6), pickMat); m.position.fromArray(p.point); m.renderOrder = 11; markerGroup.add(m);
+    }
+  }
+}
+
+// What the ray hits on the part, as a pick for the active tool (in model mm).
+const raycaster = new THREE.Raycaster();
+const _inv = new THREE.Matrix4(), _o = new THREE.Vector3(), _d = new THREE.Vector3();
+function pickFromRay(ray) {
+  const t = TOOLS[state.tool]; if (!t || !solids.length) return null;
+  raycaster.ray.copy(ray);
+  const hit = raycaster.intersectObjects(solids.map(s => s.mesh), false)[0];
+  if (!hit) return null;
+  modelGroup.updateWorldMatrix(true, false);
+  _inv.copy(modelGroup.matrixWorld).invert();
+  const p = hit.point.clone().applyMatrix4(_inv);
+  const n = hit.face.normal.clone();     // geometry is in model mm, so this is the model normal
+  if (t.pick.startsWith('edge')) return nearestEdge(solids.find(s => s.mesh === hit.object), p);
+  return { kind: 'face', point: snapOnFace(hit.object, p, n).toArray().map(x => Math.round(x * 1000) / 1000), normal: n.toArray() };
+}
+
+// Snap the two in-face coordinates to the grid on faces square to an axis, if it stays on the face.
+function snapOnFace(mesh, p, n) {
+  const step = state.snap; if (!step) return p;
+  const axis = [0, 1, 2].find(i => Math.abs(n.getComponent(i)) > 0.999);
+  if (axis === undefined) return p;
+  const q = p.clone();
+  for (let i = 0; i < 3; i++) if (i !== axis) q.setComponent(i, Math.round(q.getComponent(i) / step) * step);
+  // still on the same face? cast back at it from just in front
+  const rc = new THREE.Raycaster(q.clone().addScaledVector(n, 0.5), n.clone().negate(), 0, 1);
+  const back = rc.intersectObject(new THREE.Mesh(mesh.geometry), false)[0];
+  return back && Math.abs(back.distance - 0.5) < 0.01 && back.face.normal.dot(n) > 0.999 ? q : p;
+}
+
+// The edge line nearest the hit point (within 4 mm), and the point on it closest to the hit.
+function nearestEdge(solid, p) {
+  if (!solid) return null;
+  const a = solid.segs, A = new THREE.Vector3(), B = new THREE.Vector3(), C = new THREE.Vector3(), seg = new THREE.Line3();
+  let best = null, bestD = 4;
+  for (let i = 0; i < a.length; i += 6) {
+    A.fromArray(a, i); B.fromArray(a, i + 3); seg.set(A, B);
+    seg.closestPointToPoint(p, true, C);
+    const d = C.distanceTo(p);
+    if (d < bestD) { bestD = d; best = { kind: 'edge', point: C.toArray().map(x => Math.round(x * 1000) / 1000), seg: [A.toArray(), B.toArray()] }; }
+  }
+  if (best) {
+    // a straight edge: pick its middle, which is exactly on it
+    const [s, e] = best.seg; const len = Math.hypot(e[0] - s[0], e[1] - s[1], e[2] - s[2]);
+    if (len > 8) best.point = s.map((x, k) => Math.round((x + e[k]) / 2 * 1000) / 1000);
+  }
+  return best;
+}
+
+function showHover(pk) {
+  if (!pk) { hover.visible = false; return; }
+  hover.visible = true;
+  const isEdge = pk.kind === 'edge';
+  hoverDot.visible = true; hoverDot.position.fromArray(pk.point);
+  hoverRing.visible = !isEdge; hoverEdge.visible = isEdge;
+  if (isEdge) hoverEdge.geometry.setFromPoints(pk.seg.map(a => new THREE.Vector3().fromArray(a)));
+  else { hoverRing.position.fromArray(pk.point); faceAlong(hoverRing, pk.normal); }
+}
+const _z = new THREE.Vector3(0, 0, 1);
+function faceAlong(obj, n) { obj.quaternion.setFromUnitVectors(_z, _v.fromArray(n).normalize()); }
+
+// desktop: click the part to pick (a drag still turns the view)
+const mouse = new THREE.Vector2(); let downAt = null;
+function mouseRay(e) {
+  const r = renderer.domElement.getBoundingClientRect();
+  mouse.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(mouse, camera); return raycaster.ray.clone();
+}
+renderer.domElement.addEventListener('pointerdown', e => { downAt = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener('pointermove', e => { if (state.tool && !renderer.xr.isPresenting) showHover(pickFromRay(mouseRay(e))); });
+renderer.domElement.addEventListener('pointerup', e => {
+  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;
+  downAt = null;
+  if (state.tool) { const pk = pickFromRay(mouseRay(e)); if (pk) addPick(pk); }
+});
+
 // ---------------- desktop panel ----------------
-function refresh() {
-  $('design').textContent = state.name ? state.name : state.ready ? 'No design open' : $('design').textContent;
-  const tbl = $('params');
-  const names = state.params.map(p => p.name).join('|');
+function paramTable(tbl, list, setter, labelOf) {
+  const names = list.map(p => p.name).join('|');
   if (tbl.dataset.names !== names) {
     tbl.dataset.names = names;
     tbl.innerHTML = '';
-    for (const p of state.params) {
+    for (const p of list) {
       const tr = tbl.insertRow();
-      tr.insertCell().textContent = p.name; tr.cells[0].className = 'name';
+      tr.insertCell().textContent = labelOf(p); tr.cells[0].className = 'name';
       const inp = document.createElement('input'); inp.className = 'expr'; inp.dataset.name = p.name;
       inp.onkeydown = e => { if (e.key === 'Enter') inp.blur(); else if (e.key === 'Escape') { inp.value = inp.dataset.current; inp.blur(); } };
       inp.oninput = () => inp.classList.toggle('pending', inp.value !== inp.dataset.current);
-      inp.onblur = () => { if (inp.value !== inp.dataset.current) { inp.classList.remove('pending'); setParam(p.name, inp.value); } };
+      inp.onblur = () => { if (inp.value !== inp.dataset.current) { inp.classList.remove('pending'); setter(p.name, inp.value); } };
       tr.insertCell().appendChild(inp);
       tr.insertCell().className = 'unit';
     }
-    if (!state.params.length && state.name) tbl.innerHTML = '<tr><td>This design has no named parameters.</td></tr>';
   }
   for (const inp of tbl.querySelectorAll('input')) {
-    const p = state.params.find(q => q.name === inp.dataset.name);
+    const p = list.find(q => q.name === inp.dataset.name);
     if (!p) continue;
     inp.dataset.current = p.expression;
     if (document.activeElement !== inp) { inp.value = p.expression; inp.classList.remove('pending'); }
     inp.title = p.comment || '';
-    inp.closest('tr').cells[2].textContent = String(p.expression).match(/^[-+\d.\s]+[a-z]+$/i) ? '' : `= ${fmt(p.value)}`;
+    inp.closest('tr').cells[2].textContent = p.value === undefined || String(p.expression).match(/^[-+\d.\s]+[a-z]*$/i) ? (p.unit || '') : `= ${fmt(p.value)}`;
   }
+}
+
+// timeline features to list: a tool's sketch goes with its feature, so it isn't listed on its own
+function features() {
+  const names = new Set(state.timeline.map(t => t.name));
+  return state.timeline.filter(t => !(t.name.endsWith(' sketch') && names.has(t.name.slice(0, -7))));
+}
+// the values that size a feature: the named parameters its tool made, else the engine's own inputs
+function featureParams(name) {
+  const own = state.params.filter(p => p.name.startsWith(name + '_'));
+  if (own.length) return own;
+  return state.all.filter(p => p.feature === name || p.feature === name + ' sketch').map(p => ({ ...p, label: p.input }));
+}
+
+function refresh() {
+  $('design').textContent = state.name ? state.name : state.ready ? 'No design open' : $('design').textContent;
+  // tools
+  const tl = $('tools');
+  if (!tl.children.length) for (const [id, t] of Object.entries(TOOLS)) {
+    const b = document.createElement('button'); b.textContent = t.name; b.dataset.tool = id; b.className = 'alt';
+    b.onclick = () => state.tool === id ? cancelTool() : startTool(id); tl.appendChild(b);
+  }
+  for (const b of tl.children) { b.className = state.tool === b.dataset.tool ? 'on' : 'alt'; b.disabled = !state.ready; }
+  $('snap').textContent = `Snap: ${state.snap ? state.snap + ' mm' : 'off'}`;
+  $('toolform').style.display = state.tool ? 'block' : 'none';
+  if (state.tool) {
+    const t = TOOLS[state.tool];
+    $('toolname').textContent = t.name;
+    $('toolhint').textContent = t.hint + (state.picks.length ? ` (${state.picks.length} picked)` : '');
+    const tbl = $('toolfields');
+    if (tbl.dataset.tool !== state.tool) {
+      tbl.dataset.tool = state.tool; tbl.innerHTML = '';
+      state.fields.forEach((f, i) => {
+        const tr = tbl.insertRow(); tr.insertCell().textContent = f.label; tr.cells[0].className = 'name';
+        const inp = document.createElement('input'); inp.className = 'expr'; inp.dataset.i = i;
+        inp.onchange = () => setField(i, inp.value);
+        inp.onkeydown = e => { if (e.key === 'Enter') { setField(i, inp.value); applyTool(); } };
+        tr.insertCell().appendChild(inp); tr.insertCell().className = 'unit'; tr.cells[2].textContent = 'mm';
+      });
+    }
+    for (const inp of tbl.querySelectorAll('input')) if (document.activeElement !== inp) inp.value = state.fields[inp.dataset.i]?.value ?? '';
+  } else $('toolfields').dataset.tool = '';
+  // parameters
+  paramTable($('params'), state.params, setParam, p => p.name);
+  if (!state.params.length && state.name) $('params').innerHTML = '<tr><td>No named parameters yet.</td></tr>', $('params').dataset.names = '-';
+  // timeline
+  const tdiv = $('timeline');
+  const sig = JSON.stringify([state.timeline, state.feature, state.feature && featureParams(state.feature).map(p => p.name)]);
+  if (tdiv.dataset.sig !== sig) { tdiv.dataset.sig = sig; tdiv.innerHTML = ''; for (const f of features()) {
+    const d = document.createElement('div'); d.className = 'feat' + (f.error ? ' err' : '') + (f.suppressed ? ' sup' : '') + (state.feature === f.name ? ' sel' : '');
+    d.innerHTML = `<span class="n"></span>`; d.firstChild.textContent = f.name + (f.error ? ' ⚠' : ''); d.title = f.error || f.warning || f.type;
+    d.onclick = () => { state.feature = state.feature === f.name ? null : f.name; refresh(); };
+    const sup = document.createElement('button'); sup.className = 'alt'; sup.textContent = f.suppressed ? 'On' : 'Off'; sup.title = f.suppressed ? 'Turn this feature back on' : 'Switch this feature off (suppress)';
+    sup.onclick = e => { e.stopPropagation(); featureOp('suppress', f.name); };
+    const del = document.createElement('button'); del.className = 'alt'; del.textContent = '✕'; del.title = 'Delete';
+    del.onclick = e => { e.stopPropagation(); featureOp('delete', f.name); };
+    d.append(sup, del); tdiv.appendChild(d);
+    if (state.feature === f.name) {
+      const t = document.createElement('table'); t.id = 'featparams';
+      const list = featureParams(f.name);
+      tdiv.appendChild(t);
+      if (!list.length) t.innerHTML = '<tr><td>No sizes to change.</td></tr>';
+    }
+  }
+  if (!state.timeline.length && state.name) tdiv.textContent = 'Nothing yet.'; }
+  const ft = $('featparams');
+  if (ft && state.feature) { const list = featureParams(state.feature); if (list.length) paramTable(ft, list, setParam, p => p.label || p.name); }
   const s = sizeOf();
   const vol = state.bodies.reduce((a, b) => a + (b.volume || 0), 0);
   $('size').textContent = s ? `Size ${s.map(fmt).join(' × ')} mm · volume ${(vol / 1000).toFixed(1)} cm³` : '';
   $('msg').textContent = state.busy ? 'Building… ' + state.message : state.message;
   $('msg').className = state.error ? 'err' : '';
   $('undo').disabled = !state.undo; $('redo').disabled = !state.redo;
-  $('save').disabled = $('stl').disabled = !state.name;
+  $('save').disabled = !state.name; $('stl').disabled = !state.bodies.length;
   drawLabel(); drawPad();
 }
 
+$('new').onclick = newPart;
 $('open').onclick = () => $('file').click();
 $('file').onchange = async () => { const f = $('file').files[0]; if (f) openText(await f.text(), f.name); $('file').value = ''; };
 $('examples').onchange = () => { const v = $('examples').value; $('examples').value = ''; if (v) openExample(v); };
-$('undo').onclick = () => { busy('Undo'); send({ type: 'undo' }); };
-$('redo').onclick = () => { busy('Redo'); send({ type: 'redo' }); };
+$('undo').onclick = undo; $('redo').onclick = redo;
 $('save').onclick = () => send({ type: 'save' });
 $('stl').onclick = downloadStl;
 $('reset').onclick = () => resetPart();
+$('snap').onclick = () => { cycleSnap(); };
+$('toolok').onclick = () => { for (const i of $('toolfields').querySelectorAll('input')) setField(i.dataset.i, i.value); applyTool(); };
+$('toolclear').onclick = () => { state.picks = []; drawPicks(); refresh(); };
+$('toolcancel').onclick = () => cancelTool();
+function cycleSnap() { state.snap = state.snap === 1 ? 0.5 : state.snap === 0.5 ? 0 : 1; state.message = `Snap ${state.snap ? state.snap + ' mm' : 'off'}`; refresh(); }
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.key === 'Escape' && state.tool) cancelTool();
+  if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+});
 addEventListener('dragover', e => { e.preventDefault(); $('drop').style.display = 'block'; });
 addEventListener('dragleave', e => { if (!e.relatedTarget) $('drop').style.display = 'none'; });
 addEventListener('drop', async e => {
@@ -281,63 +595,128 @@ addEventListener('drop', async e => {
 });
 
 // ---------------- wrist keypad (VR) ----------------
-const PW = 768, PH = 1024;
-const pad = makeCanvasPlane(PW, PH, 0.12, 0.16); window.__padCanvas = pad.canvas;
+const PW = 768, PH = 1072;
+const pad = makeCanvasPlane(PW, PH, 0.12, 0.12 * PH / PW); window.__padCanvas = pad.canvas;
 pad.mesh.material.side = THREE.DoubleSide;
 pad.mesh.visible = false;
 let hoverKey = null, pressedKey = null, pressedUntil = 0;
-const ROWS = 5;   // parameter rows shown at once
+const ROWS = 5;   // list rows shown at once
+const TOOL_IDS = Object.keys(TOOLS);
 
 // buttons in canvas pixels: [id, label, x, y, w, h]
 function layout() {
   const keys = [];
-  const top = 150, rh = 66;
-  for (let i = 0; i < ROWS; i++) keys.push([`p${i}`, '', 20, top + i * rh, 640, rh - 8]);
+  const tw = (PW - 40 - 16) / 3;
+  [['tab:params', 'Sizes'], ['tab:tools', 'Tools'], ['tab:timeline', 'Timeline']].forEach(([k, t], i) => keys.push([k, t, 20 + i * (tw + 8), 14, tw, 64]));
+  const top = 186, rh = 66;
+  for (let i = 0; i < ROWS; i++) keys.push([`r${i}`, '', 20, top + i * rh, 640, rh - 8]);
+  for (let i = 0; i < ROWS * 2; i++) keys.push([`g${i}`, '', 20 + (i % 2) * 368, top + Math.floor(i / 2) * rh, 360, rh - 8]);
   keys.push(['up', '▲', 670, top, 78, rh * 2 - 8], ['down', '▼', 670, top + rh * 3, 78, rh * 2 - 8]);
-  const kx = 20, ky = 560, kw = 176, kh = 78, g = 8;
-  const grid = [['7', '8', '9', 'del'], ['4', '5', '6', 'clr'], ['1', '2', '3', 'neg'], ['0', '.', 'enter']];
-  grid.forEach((row, r) => row.forEach((k, c) => {
+  const kx = 20, ky = 606, kw = 176, kh = 78, g = 8;
+  const pad = [['7', '8', '9', 'del'], ['4', '5', '6', 'clr'], ['1', '2', '3', 'neg'], ['0', '.', 'enter']];
+  pad.forEach((row, r) => row.forEach((k, c) => {
     const w = k === 'enter' ? kw * 2 + g : kw;
     keys.push([k, { del: '⌫', clr: 'C', neg: '±', enter: 'Enter' }[k] || k, kx + c * (kw + g), ky + r * (kh + g), w, kh]);
   }));
   const by = ky + 4 * (kh + g) + 6, bw = (PW - 40 - 3 * g) / 4;
-  [['undo', 'Undo'], ['redo', 'Redo'], ['place', 'Bring here'], ['stl', 'STL']].forEach(([k, t], i) =>
-    keys.push([k, t, 20 + i * (bw + g), by, bw, 70]));
+  for (let i = 0; i < 4; i++) keys.push([`b${i}`, '', 20 + i * (bw + g), by, bw, 70]);
   return keys;
 }
 const KEYS = layout();
+
+// What the rows show on the current keypad page.
+function padMode() {
+  if (state.tab === 'tools') return state.tool ? 'toolform' : 'toolgrid';
+  if (state.tab === 'timeline') return state.feature ? 'feature' : 'features';
+  return 'params';
+}
+// editable rows: [{name, label, value, set(v)}]
+function editRows() {
+  const m = padMode();
+  if (m === 'params') return state.params.map(p => ({ label: p.name, value: p.expression, unit: p.unit, set: v => setParam(p.name, v) }));
+  if (m === 'toolform') return state.fields.map((f, i) => ({ label: f.label, value: f.value, unit: 'mm', set: v => { setField(i, v); state.selected = Math.min(i + 1, state.fields.length - 1); } }));
+  if (m === 'feature') return featureParams(state.feature).map(p => ({ label: p.label || p.name, value: p.expression, unit: p.unit, set: v => setParam(p.name, v) }));
+  return [];
+}
+function listRows() {
+  const m = padMode();
+  if (m === 'features') return features().map(f => ({ label: f.name + (f.suppressed ? ' (off)' : ''), value: f.error ? '⚠ error' : f.type, err: !!f.error, open: () => { state.feature = f.name; state.selected = 0; state.scroll = 0; } }));
+  return editRows();
+}
+function bottomButtons() {
+  const m = padMode();
+  if (m === 'toolform') return [['cancel', 'Cancel'], ['clearpicks', 'Clear picks'], ['place', 'Bring here'], ['apply', 'Add']];
+  if (m === 'feature') { const f = state.timeline.find(t => t.name === state.feature); return [['back', '◀ Back'], ['suppress', f && f.suppressed ? 'Turn on' : 'Turn off'], ['delete', 'Delete'], ['place', 'Bring here']]; }
+  return [['undo', 'Undo'], ['redo', 'Redo'], ['place', 'Bring here'], ['stl', 'STL']];
+}
+function gridItems() {
+  return [...TOOL_IDS.map(id => ({ id: 'tool:' + id, label: TOOLS[id].name })), { id: 'snap', label: `Snap ${state.snap ? state.snap + ' mm' : 'off'}` }, { id: 'newpart', label: 'New part' }];
+}
 
 function drawPad() {
   const { ctx: c } = pad;
   c.clearRect(0, 0, PW, PH);
   c.fillStyle = 'rgba(18,20,24,0.94)'; roundRect(c, 0, 0, PW, PH, 36); c.fill();
-  c.fillStyle = '#9fc4ff'; c.font = 'bold 40px system-ui';
-  c.fillText(clip(c, state.name || (state.ready ? 'No design open' : `Loading engine ${state.loadPct}%`), PW - 40), 24, 52);
-  c.font = '32px system-ui'; c.fillStyle = state.error ? '#ff8a80' : '#b8c4d0';
-  c.fillText(clip(c, state.busy ? 'Building…' : state.message, PW - 40), 24, 96);
+  const m = padMode();
+  // heading and message
+  c.fillStyle = '#9fc4ff'; c.font = 'bold 38px system-ui';
+  const head = m === 'toolform' ? `${TOOLS[state.tool].name}: ${state.picks.length} picked` : m === 'feature' ? state.feature : state.name || (state.ready ? 'No design open' : `Loading engine ${state.loadPct}%`);
+  c.fillText(clip(c, head, PW - 40), 24, 122);
+  c.font = '30px system-ui'; c.fillStyle = state.error ? '#ff8a80' : '#b8c4d0';
+  c.fillText(clip(c, state.busy ? 'Building…' : state.message, PW - 40), 24, 166);
   // typed entry
-  const p = state.params[state.selected];
-  c.fillStyle = '#2a2e35'; roundRect(c, 20, 470, PW - 40, 76, 14); c.fill();
-  c.font = 'bold 46px system-ui'; c.fillStyle = '#fff';
+  const rows = editRows();
+  const r = rows[state.selected];
+  c.fillStyle = '#2a2e35'; roundRect(c, 20, 520, PW - 40, 74, 14); c.fill();
+  c.font = 'bold 42px system-ui'; c.fillStyle = '#fff';
   const caret = Math.floor(performance.now() / 500) % 2 ? '' : '|';
-  c.fillText(clip(c, p ? `${p.name} = ${state.entry}${caret}${state.entry && p.unit ? ' ' + p.unit : ''}` : '—', PW - 80), 40, 525);
+  c.fillText(clip(c, r ? `${r.label} = ${state.entry}${caret}${state.entry && r.unit ? ' ' + r.unit : ''}` : m === 'toolgrid' ? 'Choose a tool' : m === 'features' ? 'Choose a feature' : '—', PW - 80), 40, 572);
+  const list = listRows(), grid = gridItems(), bottom = bottomButtons();
   for (const [id, text, x, y, w, h] of KEYS) {
-    let t = text, sel = false, dim = false;
-    if (id[0] === 'p' && id.length === 2) {
-      const i = state.scroll + Number(id[1]); const q = state.params[i];
-      if (!q) continue;
-      sel = i === state.selected;
-      c.fillStyle = id === hoverKey ? '#3a4f72' : sel ? '#2f4a7a' : '#262a31'; roundRect(c, x, y, w, h, 12); c.fill();
-      c.font = '36px system-ui'; c.fillStyle = '#cfd8e3'; c.fillText(clip(c, q.name, 330), x + 18, y + 42);
-      c.fillStyle = '#fff'; c.textAlign = 'right'; c.fillText(clip(c, q.expression, 280), x + w - 18, y + 42); c.textAlign = 'left';
+    let t = text, dim = false;
+    if (id.startsWith('tab:')) {
+      const on = state.tab === id.slice(4);
+      c.fillStyle = on ? '#3d7be0' : id === hoverKey ? '#4b5b75' : '#2a2e35'; roundRect(c, x, y, w, h, 14); c.fill();
+      c.fillStyle = '#fff'; c.font = 'bold 34px system-ui'; c.textAlign = 'center'; c.fillText(t, x + w / 2, y + 45); c.textAlign = 'left';
       continue;
     }
-    if (id === 'up') dim = state.scroll === 0;
-    if (id === 'down') dim = state.scroll + ROWS >= state.params.length;
-    if (id === 'undo') dim = !state.undo;
-    if (id === 'redo') dim = !state.redo;
+    if (/^r\d$/.test(id)) {
+      if (m === 'toolgrid') continue;
+      const i = state.scroll + Number(id[1]); const q = list[i];
+      if (!q) continue;
+      const sel = m !== 'features' && i === state.selected;
+      c.fillStyle = id === hoverKey ? '#3a4f72' : sel ? '#2f4a7a' : '#262a31'; roundRect(c, x, y, w, h, 12); c.fill();
+      c.font = '34px system-ui'; c.fillStyle = q.err ? '#ff8a80' : '#cfd8e3'; c.fillText(clip(c, q.label, 360), x + 18, y + 41);
+      c.fillStyle = q.err ? '#ff8a80' : '#fff'; c.textAlign = 'right'; c.fillText(clip(c, q.value, 240), x + w - 18, y + 41); c.textAlign = 'left';
+      continue;
+    }
+    if (/^g\d$/.test(id)) {
+      if (m !== 'toolgrid') continue;
+      const q = grid[Number(id.slice(1))]; if (!q) continue;
+      c.fillStyle = id === hoverKey ? '#4b5b75' : q.id === 'snap' ? '#2a3a2f' : '#343a44'; roundRect(c, x, y, w, h, 12); c.fill();
+      c.fillStyle = '#fff'; c.font = '36px system-ui'; c.textAlign = 'center'; c.fillText(q.label, x + w / 2, y + 42); c.textAlign = 'left';
+      continue;
+    }
+    if (id === 'up' || id === 'down') {
+      if (m === 'toolgrid') continue;
+      dim = id === 'up' ? state.scroll === 0 : state.scroll + ROWS >= list.length;
+    }
+    if (/^b\d$/.test(id)) {
+      const [k, label] = bottom[Number(id[1])]; t = label;
+      if (k === 'undo') dim = !state.undo;
+      if (k === 'redo') dim = !state.redo;
+      if (k === 'stl') dim = !state.bodies.length;
+      if (k === 'clearpicks') dim = !state.picks.length;
+      const pressed = id === pressedKey && performance.now() < pressedUntil;
+      c.fillStyle = pressed ? '#6ea0ff' : id === hoverKey && !dim ? '#4b5b75' : k === 'apply' ? '#2f9e6a' : k === 'delete' ? '#8a3a3a' : '#343a44';
+      roundRect(c, x, y, w, h, 14); c.fill();
+      c.fillStyle = dim ? '#6a7280' : '#fff'; c.font = `${t.length > 8 ? 28 : 32}px system-ui`; c.textAlign = 'center';
+      c.fillText(t, x + w / 2, y + h / 2 + 11); c.textAlign = 'left';
+      continue;
+    }
+    if (m === 'toolgrid' || m === 'features') if (/^(\d|\.|del|clr|neg|enter)$/.test(id)) dim = true;
     const pressed = id === pressedKey && performance.now() < pressedUntil;
-    c.fillStyle = pressed ? '#6ea0ff' : id === hoverKey && !dim ? '#4b5b75' : id === 'enter' ? '#3d7be0' : '#343a44';
+    c.fillStyle = pressed ? '#6ea0ff' : id === hoverKey && !dim ? '#4b5b75' : id === 'enter' && !dim ? '#3d7be0' : '#343a44';
     roundRect(c, x, y, w, h, 14); c.fill();
     c.fillStyle = dim ? '#6a7280' : '#fff'; c.font = `${t.length > 3 ? 32 : 44}px system-ui`; c.textAlign = 'center';
     c.fillText(t, x + w / 2, y + h / 2 + 15); c.textAlign = 'left';
@@ -347,30 +726,54 @@ function drawPad() {
 
 function press(id) {
   pressedKey = id; pressedUntil = performance.now() + 150;
-  const p = state.params[state.selected];
-  if (/^p\d$/.test(id)) {
-    const i = state.scroll + Number(id[1]);
-    if (state.params[i]) { state.selected = i; state.entry = ''; }
-  } else if (id === 'up') state.scroll = Math.max(0, state.scroll - 1);
-  else if (id === 'down') state.scroll = Math.max(0, Math.min(state.params.length - ROWS, state.scroll + 1));
-  else if (/^\d$/.test(id)) { if (state.entry.length < 10) state.entry += id; }
-  else if (id === '.') { if (!state.entry.includes('.')) state.entry += state.entry.replace('-', '') ? '.' : '0.'; }
+  const m = padMode();
+  const rows = editRows(), list = listRows();
+  if (id.startsWith('tab:')) { state.tab = id.slice(4); state.selected = 0; state.scroll = 0; state.entry = ''; }
+  else if (/^r\d$/.test(id)) {
+    const i = state.scroll + Number(id[1]); const q = list[i];
+    if (q && q.open) q.open(); else if (q) { state.selected = i; state.entry = ''; }
+  } else if (/^g\d$/.test(id)) {
+    const q = gridItems()[Number(id.slice(1))];
+    if (q && q.id.startsWith('tool:')) startTool(q.id.slice(5));
+    else if (q && q.id === 'snap') cycleSnap();
+    else if (q && q.id === 'newpart') newPart();
+  }
+  else if (id === 'up') state.scroll = Math.max(0, state.scroll - 1);
+  else if (id === 'down') state.scroll = Math.max(0, Math.min(list.length - ROWS, state.scroll + 1));
+  else if (/^\d$/.test(id)) { if (rows.length && state.entry.length < 10) state.entry += id; }
+  else if (id === '.') { if (rows.length && !state.entry.includes('.')) state.entry += state.entry.replace('-', '') ? '.' : '0.'; }
   else if (id === 'neg') state.entry = state.entry.startsWith('-') ? state.entry.slice(1) : '-' + state.entry;
   else if (id === 'del') state.entry = state.entry.slice(0, -1);
   else if (id === 'clr') state.entry = '';
-  else if (id === 'enter') { if (p && state.entry && state.entry !== '-') { setParam(p.name, state.entry); state.entry = ''; } }
-  else if (id === 'undo') { if (state.undo) { busy('Undo'); send({ type: 'undo' }); } }
-  else if (id === 'redo') { if (state.redo) { busy('Redo'); send({ type: 'redo' }); } }
-  else if (id === 'place') resetPart();
-  else if (id === 'stl') downloadStl();
-  drawPad();
+  else if (id === 'enter') {
+    const r = rows[state.selected];
+    if (r && state.entry && state.entry !== '-') { const v = state.entry; state.entry = ''; r.set(v); }
+    else if (m === 'toolform' && !state.entry) applyTool();   // Enter with nothing typed adds the feature
+  }
+  else if (/^b\d$/.test(id)) {
+    const k = bottomButtons()[Number(id[1])][0];
+    if (k === 'undo') undo();
+    else if (k === 'redo') redo();
+    else if (k === 'place') resetPart();
+    else if (k === 'stl') downloadStl();
+    else if (k === 'cancel') cancelTool();
+    else if (k === 'clearpicks') { state.picks = []; drawPicks(); }
+    else if (k === 'apply') applyTool();
+    else if (k === 'back') { state.feature = null; state.selected = 0; state.scroll = 0; }
+    else if (k === 'suppress') featureOp('suppress', state.feature);
+    else if (k === 'delete') { const f = state.feature; state.feature = null; featureOp('delete', f); }
+  }
+  refresh();
 }
 window.__press = press;
 
 function keyAt(uv) {
   const x = uv.x * PW, y = (1 - uv.y) * PH;
+  const m = padMode();
   for (const [id, , kx, ky, w, h] of KEYS) if (x >= kx && x <= kx + w && y >= ky && y <= ky + h) {
-    if (/^p\d$/.test(id) && !state.params[state.scroll + Number(id[1])]) return null;
+    if (/^r\d$/.test(id) && (m === 'toolgrid' || !listRows()[state.scroll + Number(id[1])])) continue;
+    if (/^g\d$/.test(id) && (m !== 'toolgrid' || !gridItems()[Number(id.slice(1))])) continue;
+    if ((id === 'up' || id === 'down') && m === 'toolgrid') continue;
     return id;
   }
   return null;
@@ -416,7 +819,6 @@ function resetPart() {
   holder.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(-dir.x, -dir.z));
 }
 
-const raycaster = new THREE.Raycaster();
 const hands = [];
 for (let i = 0; i < 2; i++) {
   const ctl = renderer.xr.getController(i);
@@ -425,7 +827,7 @@ for (let i = 0; i < 2; i++) {
   const ray = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]), new THREE.LineBasicMaterial({ color: 0x9fc4ff }));
   ray.scale.z = 0.3; ctl.add(ray);
   const dot = new THREE.Mesh(new THREE.SphereGeometry(0.003), new THREE.MeshBasicMaterial({ color: 0xffffff })); dot.visible = false; scene.add(dot);
-  const hand = { ctl, grip, ray, dot, handedness: '', gamepad: null, holding: false };
+  const hand = { ctl, grip, ray, dot, handedness: '', gamepad: null, holding: false, target: null, pick: null };
   hands.push(hand);
   ctl.addEventListener('connected', e => {
     hand.handedness = e.data.handedness; hand.gamepad = e.data.gamepad || null;
@@ -433,41 +835,51 @@ for (let i = 0; i < 2; i++) {
     if (hand.handedness === 'left' || !pad.mesh.parent) mountPad(hand);
   });
   ctl.addEventListener('disconnected', () => { hand.handedness = ''; hand.gamepad = null; if (pad.mesh.parent === hand.grip) { pad.mesh.removeFromParent(); const o = hands.find(h => h !== hand && h.handedness); if (o) mountPad(o); } });
-  ctl.addEventListener('selectstart', () => { if (hand.target) press(hand.target); });
+  ctl.addEventListener('selectstart', () => { if (hand.target) press(hand.target); else if (hand.pick) addPick(hand.pick); });
   ctl.addEventListener('squeezestart', () => { hand.holding = true; ctl.attach(holder); });
   ctl.addEventListener('squeezeend', () => { if (hand.holding) { hand.holding = false; scene.attach(holder); } });
 }
 function mountPad(hand) {
   hand.grip.add(pad.mesh);
   // above the wrist, tilted towards your face
-  pad.mesh.position.set(0.02, 0.07, 0.02);
+  pad.mesh.position.set(0.02, 0.075, 0.02);
   pad.mesh.rotation.set(-Math.PI / 4, 0.35, 0);
   pad.mesh.visible = true;
   drawPad();
 }
 
-const _m = new THREE.Matrix4();
+const _m = new THREE.Matrix4(), _ray = new THREE.Ray();
 function updateHands(dt) {
-  let hover = null;
+  let hoverK = null, hoverPick = null;
   for (const h of hands) {
-    h.target = null; h.dot.visible = false; h.ray.scale.z = 0.3;
+    h.target = null; h.pick = null; h.dot.visible = false; h.ray.scale.z = 0.3;
     if (!h.handedness) continue;
-    // the hand wearing the keypad doesn't point at it
-    if (pad.mesh.visible && pad.mesh.parent !== h.grip) {
+    // the hand wearing the keypad doesn't point
+    if (pad.mesh.parent !== h.grip) {
       _m.identity().extractRotation(h.ctl.matrixWorld);
-      raycaster.ray.origin.setFromMatrixPosition(h.ctl.matrixWorld);
-      raycaster.ray.direction.set(0, 0, -1).applyMatrix4(_m);
-      const hit = raycaster.intersectObject(pad.mesh, false)[0];
+      _ray.origin.setFromMatrixPosition(h.ctl.matrixWorld);
+      _ray.direction.set(0, 0, -1).applyMatrix4(_m);
+      raycaster.ray.copy(_ray);
+      const hit = pad.mesh.visible ? raycaster.intersectObject(pad.mesh, false)[0] : null;
       if (hit && hit.distance < 0.6) {
-        h.target = keyAt(hit.uv); hover = h.target || hover;
+        h.target = keyAt(hit.uv); hoverK = h.target || hoverK;
         h.ray.scale.z = hit.distance; h.dot.position.copy(hit.point); h.dot.visible = true;
+      } else if (state.tool) {
+        // point at the part to pick a face or edge
+        const pk = pickFromRay(_ray);
+        if (pk) {
+          h.pick = pk; hoverPick = pk;
+          const w = new THREE.Vector3().fromArray(pk.point).applyMatrix4(modelGroup.matrixWorld);
+          h.ray.scale.z = w.distanceTo(_ray.origin);
+        } else h.ray.scale.z = 1;
       }
     }
     // right thumbstick turns the part
     const ax = h.gamepad && h.gamepad.axes;
     if (ax && h.handedness === 'right' && ax.length >= 4 && Math.abs(ax[2]) > 0.2) holder.rotateY(-ax[2] * 1.8 * dt);
   }
-  if (hover !== hoverKey) { hoverKey = hover; drawPad(); }
+  showHover(hoverPick);
+  if (hoverK !== hoverKey) { hoverKey = hoverK; drawPad(); }
 }
 
 addEventListener('resize', () => {
@@ -476,7 +888,7 @@ addEventListener('resize', () => {
 });
 const clock = new THREE.Clock();
 let lastCaret = 0;
-renderer.setAnimationLoop(() => {
+function frame() {
   const dt = Math.min(clock.getDelta(), 0.1);
   if (renderer.xr.isPresenting) {
     if (placeOnNextFrame) { placeOnNextFrame = false; resetPart(); }
@@ -484,14 +896,23 @@ renderer.setAnimationLoop(() => {
     const now = performance.now();
     if (pad.mesh.visible && (Math.floor(now / 500) !== lastCaret || now < pressedUntil + 50)) { lastCaret = Math.floor(now / 500); drawPad(); }
   } else controls.update();
+  scene.updateMatrixWorld();
+  placeLabel(renderer.xr.isPresenting ? renderer.xr.getCamera() : camera);
   renderer.render(scene, camera);
-});
+}
+renderer.setAnimationLoop(frame);
+window.__frame = frame;
+// for automated tests: where a model point (mm) is on screen
+window.__screen = p => { scene.updateMatrixWorld(); const v = new THREE.Vector3().fromArray(p).applyMatrix4(modelGroup.matrixWorld).project(camera);
+  const r = renderer.domElement.getBoundingClientRect(); return [r.left + (v.x + 1) / 2 * r.width, r.top + (1 - v.y) / 2 * r.height]; };
 
 // ---------------- start ----------------
 resetPart();
-drawLabel(); drawPad();
-const start = new URLSearchParams(location.search).get('example') || 'bracket';
-openExample(/^[\w-]+$/.test(start) ? start : 'bracket');
+refresh();
+const q = new URLSearchParams(location.search);
+const start = q.get('example');
+if (q.has('new')) newPart();
+else openExample(start && /^[\w-]+$/.test(start) ? start : 'open-box');
 </script>
 </body>
 </html>

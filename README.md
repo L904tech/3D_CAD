@@ -8,34 +8,55 @@ used under its MIT / Apache-2.0 licence. 3D_CAD is an independent project and is
 with or endorsed by SolidCraft. Designs use SolidCraft's design-file format, so they open in
 SolidCraft with their timeline and parameters intact.
 
-## Phase 1: viewer and millimetre keypad (this version)
+## Phase 2: modelling (this version)
 
 Open the page, wait for the engine to download (about 63 MB the first time; the browser keeps it
-after that), and a part appears at true size.
+after that), and the open-box example appears at true size. `?new` in the address starts with an
+empty part instead, and `?example=bracket` opens the bracket.
 
-**On a PC**
+**Tools**
 
-- **Open design…** or drag a file onto the page: a SolidCraft design file (`.json`) or a
-  command script in the format of SolidCraft's `examples/*.json`. **Examples** has a bracket and an
-  open box. `?example=open-box` in the address opens that example first.
-- The design's named parameters are listed. Type a value and press Enter: a plain number uses the
-  parameter's unit (`2.5` means 2.5 mm), and expressions such as `width/2` work too.
-- If a value can't be built (say a wall thicker than the box), the old value is put back and the
-  reason is shown.
-- **Undo / Redo**, **Save design** (SolidCraft design file, opens in SolidCraft with its timeline)
-  and **Download STL** (named with the part's size).
+| Tool | Pick | Sizes (mm) |
+|---|---|---|
+| Box | a face to build on, or nothing for a new part on the grid | length, width, height |
+| Cylinder | a face to build on, or nothing for a new part on the grid | diameter, height |
+| Pocket | the centre, on a flat face | length, width, depth (0 = right through) |
+| Round cut | the centre, on a flat face | diameter, depth (0 = right through) |
+| Hole | where it goes, on a face | diameter, depth (0 = right through) |
+| Shell | the face(s) to leave open | wall |
+| Fillet | the edge(s) to round | radius |
+| Chamfer | the edge(s) to bevel | size |
+
+- Picks on faces square to an axis snap to a 1 mm grid; **Snap** switches to 0.5 mm or off.
+  Picking a face or edge again takes it off the list.
+- Every size a tool makes becomes a named parameter (`box1_length`, `pocket1_depth`, `hole1_d` …),
+  so you can change it later and the part rebuilds. If a value can't be built, the old value is
+  put back and the reason is shown.
+- **Timeline** lists the features. Choose one to change its sizes, switch it off and on
+  (suppress), or delete it (its sketch and unused parameters go with it).
+- **Undo / Redo** work in whole steps (one tool, one change).
+- **Save design** writes a SolidCraft design file, which opens in SolidCraft with its timeline and
+  parameters; **STL** downloads the part for your slicer, named with its size.
+- You can still open or drop a SolidCraft design (`.json`) or a command script in the format of
+  SolidCraft's `examples/*.json`, and add features to it.
+
+**On a PC:** choose a tool, click the part to pick, type the sizes, then **Add** (or Enter).
+A drag still turns the view. Ctrl+Z / Ctrl+Shift+Z undo and redo.
 
 **On the Quest 3** (**Enter VR** or **Passthrough (AR)**)
 
-- The part appears about 40 cm in front of you, with its size in mm above it and a 1 cm grid.
-- **Wrist keypad** on your left hand. Point with the right controller and pull the trigger to
-  press: pick a parameter, type the value, press **Enter**. ▲/▼ scroll long parameter lists.
-  **Bring here** puts the part back in front of you; **STL** downloads it.
-- **Grip** (either hand): grab the part and hold it up against the real thing it has to fit.
-- **Right thumbstick:** turn the part.
+- The part appears about 40 cm in front of you. The size label floats above it and always faces you.
+- **Wrist keypad** on your left hand, with three pages: **Sizes** (the parameters), **Tools** and
+  **Timeline**. Point with the right controller and pull the trigger to press.
+- With a tool chosen, point the right controller at the part: a white ring or line shows what
+  you'd pick, and the trigger picks it (green). Type each size and press **Enter** (it moves on
+  to the next size); Enter with nothing typed, or **Add**, builds it.
+- **Grip** (either hand): grab the part. **Right thumbstick:** turn it. **Bring here** puts it back
+  in front of you.
 
 The engine runs in a background worker (`engine-worker.js`), so the view never freezes while a part
-rebuilds.
+rebuilds. The view mesh comes straight from the engine (`model.mesh`), which is much quicker than
+the STL exporter; STL is made only when you download it.
 
 ## Building the engine
 
