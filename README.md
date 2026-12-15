@@ -16,7 +16,10 @@ SolidCraft with their timeline and parameters intact.
 On the Quest 3: open the page in the Quest browser, wait for the engine to download (about 63 MB
 the first time), then press **Enter VR** or **Passthrough (AR)**.
 
-- **Trigger:** cycle the bracket width through 40, 60, 80 and 100 mm. The label shows the
+- **Trigger:** cycle the bracket width through 40, 60, 80 and 100 mm. The engine runs in a
+  background worker (`engine-worker.js`), so the view never freezes while a part rebuilds.
+  The four widths are pre-built after loading, so presses are instant; any other size shows a
+  stretched preview at once and the exact part as soon as it is built. The label shows the
   rebuild and mesh times.
 - **Grip:** grab and move the part.
 

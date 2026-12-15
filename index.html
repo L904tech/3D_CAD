@@ -36,7 +36,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
-import init, { CadCore } from './pkg/cadxr_core.js';
 
 const logEl = document.getElementById('log');
 const lines = [];
@@ -83,98 +82,106 @@ function setLabel(t1, t2) {
   labelTex.needsUpdate = true;
 }
 
-// ---------- engine ----------
+// ---------- engine (runs in a background worker so the headset never freezes) ----------
 const loader = new STLLoader();
-let core, lastStl;
+const worker = new Worker(new URL('./engine-worker.js', import.meta.url), { type: 'module' });
+const cache = new Map();       // "width|thickness" -> { geo, stl, rebuild, mesh }
+const queued = new Set();      // sizes asked of the worker and not back yet
+const widths = [40, 60, 80, 100];
+let want = null;               // the size the user last asked for
+let shownWidth = null;         // the true width of the mesh on screen (before any preview stretch)
+let lastStl = null, ready = false, nextId = 1;
+const key = (w, t) => `${w}|${t}`;
 
-function script(width, thickness) {
-  // SolidCraft's own examples/bracket.json, driven by two parameters
-  return { commands: [
-    { command: 'parameters.change', params: { name: 'width', expression: `${width} mm` } },
-    { command: 'parameters.change', params: { name: 'thickness', expression: `${thickness} mm` } },
-    { command: 'sketch.create', params: { plane: 'XZ', name: 'Profile' } },
-    { command: 'sketch.line', params: { points: [[0,0],[40,0],[40,6],[6,6],[6,30],[0,30]], closed: true, ids: ['a','b','c','d','e','f'] } },
-    { command: 'sketch.finish', params: {} },
-    { command: 'solid.extrude', params: { distance: 'width', direction: 'negative', body_name: 'Bracket' } },
-    { command: 'solid.fillet', params: { edges: [[40, -30, -6]], radius: 2 } },
-    { command: 'sketch.create', params: { plane: 'XY', name: 'Holes' } },
-    { command: 'sketch.circle.center', params: { center: [25, -15], diameter: 8 } },
-    { command: 'sketch.circle.center', params: { center: [25, -45], diameter: 8 } },
-    { command: 'sketch.finish', params: {} },
-    { command: 'solid.extrude', params: { distance: 'thickness', direction: 'negative', operation: 'cut' } },
-  ] };
-}
-
-function showStl(bytes) {
-  lastStl = bytes;
+function toGeometry(bytes) {
   const geo = loader.parse(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
   geo.computeVertexNormals();
   geo.computeBoundingBox();
   const c = new THREE.Vector3(); geo.boundingBox.getCenter(c); geo.translate(-c.x, -c.y, -geo.boundingBox.min.z);
-  if (mesh) { partGroup.remove(mesh); mesh.geometry.dispose(); }
-  mesh = new THREE.Mesh(geo, material);
-  partGroup.add(mesh);
-  return geo.attributes.position.count / 3;
+  return geo;
 }
 
-function setParam(name, value) {
-  const t0 = performance.now();
-  core.execute('parameters.change', JSON.stringify({ name, expression: `${value} mm` }));
-  const t1 = performance.now();
-  const tris = showStl(core.stl());
-  const t2 = performance.now();
-  const msg = `${name} = ${value} mm: rebuild ${(t1 - t0).toFixed(0)} ms, mesh ${(t2 - t1).toFixed(0)} ms (${tris} triangles)`;
-  log(msg);
-  setLabel(`${name} = ${value} mm`, `rebuild ${(t1 - t0).toFixed(0)} ms · mesh ${(t2 - t1).toFixed(0)} ms`);
-  return { rebuild: t1 - t0, mesh: t2 - t1, tris };
+function display(width, thickness, entry, fromCache) {
+  if (!mesh) { mesh = new THREE.Mesh(entry.geo, material); partGroup.add(mesh); }
+  else mesh.geometry = entry.geo;   // cached geometries are kept, so no dispose here
+  mesh.scale.set(1, 1, 1);
+  shownWidth = width;
+  lastStl = entry.stl;
+  const tris = entry.geo.attributes.position.count / 3;
+  const how = fromCache ? 'instant (pre-built)' : `rebuild ${entry.rebuild.toFixed(0)} ms · mesh ${entry.mesh.toFixed(0)} ms`;
+  log(`width ${width}, thickness ${thickness} mm: ${how}, ${tris} triangles`);
+  setLabel(`width = ${width} mm`, how);
 }
-window.setParam = setParam;
 
-async function start() {
-  const t0 = performance.now();
-  // The engine ships gzip-compressed (GitHub's file size limit); decompress it in the browser.
-  setLabel('Loading engine…', 'about 63 MB the first time');
-  const res = await fetch(new URL('./pkg/cadxr_core.wasm.gz', import.meta.url));
-  if (!res.ok) throw new Error(`engine download failed: ${res.status}`);
-  const total = Number(res.headers.get('content-length')) || 63e6;
-  let got = 0;
-  const counted = res.body.pipeThrough(new TransformStream({ transform(chunk, ctl) {
-    got += chunk.length; logEl.textContent = `Downloading engine… ${(100 * got / total).toFixed(0)}%`; ctl.enqueue(chunk);
-  } }));
-  const wasm = new Response(counted.pipeThrough(new DecompressionStream('gzip')), { headers: { 'Content-Type': 'application/wasm' } });
-  const tDl = performance.now();
-  await init({ module_or_path: wasm });
-  const t1 = performance.now();
-  log(`Engine loaded in ${(t1 - t0).toFixed(0)} ms`);
-  core = new CadCore();
-  window.core = core;
-  const w = document.getElementById('width').value, th = document.getElementById('thickness').value;
-  core.run_script(JSON.stringify(script(w, th)));
-  const t2 = performance.now();
-  const tris = showStl(core.stl());
-  const t3 = performance.now();
-  log(`Bracket built (12 commands) in ${(t2 - t1).toFixed(0)} ms, mesh ${(t3 - t2).toFixed(0)} ms, ${tris} triangles`);
-  setLabel('Bracket ready', `built ${(t2 - t1).toFixed(0)} ms · squeeze trigger to change width`);
-  window.__ready = true;
+// Instant feedback while the exact part is being built: stretch the current mesh along its width.
+function preview(width) {
+  if (!mesh || !shownWidth) return;
+  mesh.scale.set(1, width / shownWidth, 1);   // CAD Y is the extrude (width) direction
 }
-start().catch(e => { log('ERROR: ' + e); setLabel('Engine error', String(e).slice(0, 40)); window.__error = String(e); });
 
-document.getElementById('rebuild').onclick = () => {
-  try {
-    setParam('width', document.getElementById('width').value);
-    setParam('thickness', document.getElementById('thickness').value);
-  } catch (e) { log('ERROR: ' + e); }
+function ask(width, thickness, urgent) {
+  const k = key(width, thickness);
+  if (queued.has(k) && !urgent) return;
+  queued.add(k);
+  worker.postMessage({ type: 'build', id: nextId++, width, thickness, urgent });
+}
+
+// Pre-build every trigger width at the current thickness, so presses are instant.
+function prebuild() {
+  if (!want) return;
+  for (const w of widths) if (!cache.has(key(w, want.thickness))) ask(w, want.thickness, false);
+}
+
+function request(width, thickness) {
+  width = Number(width); thickness = Number(thickness);
+  if (!(width > 0) || !(thickness > 0)) { log('Width and thickness must be above 0'); return; }
+  if (want && want.thickness !== thickness) worker.postMessage({ type: 'clear-background' });
+  if (want && want.thickness !== thickness) for (const k of [...queued]) if (!k.endsWith(`|${thickness}`)) queued.delete(k);
+  want = { width, thickness };
+  const hit = cache.get(key(width, thickness));
+  if (hit) { display(width, thickness, hit, true); prebuild(); return; }
+  preview(width);
+  setLabel(`width = ${width} mm`, ready ? 'building…' : 'engine still loading…');
+  ask(width, thickness, true);
+}
+window.request = request;
+
+worker.onmessage = ({ data }) => {
+  if (data.type === 'progress') {
+    logEl.textContent = `Downloading engine… ${data.pct}%`;
+    setLabel('Loading engine…', `${data.pct}% of about 63 MB (first time only)`);
+  } else if (data.type === 'ready') {
+    ready = true;
+    log(`Engine loaded in ${data.loadMs.toFixed(0)} ms`);
+    window.__ready = true;
+  } else if (data.type === 'built') {
+    const k = key(data.width, data.thickness);
+    queued.delete(k);
+    const entry = { geo: toGeometry(data.stl), stl: data.stl, rebuild: data.rebuild, mesh: data.mesh };
+    cache.set(k, entry);
+    if (want && want.width === data.width && want.thickness === data.thickness) {
+      display(data.width, data.thickness, entry, false);
+      prebuild();
+    }
+  } else if (data.type === 'error') {
+    log('ERROR: ' + data.message); setLabel('Engine error', data.message.slice(0, 40)); window.__error = data.message;
+  }
 };
+worker.onerror = e => { log('ERROR: worker ' + (e.message || e)); window.__error = String(e.message || e); };
+
+setLabel('Loading engine…', 'about 63 MB the first time');
+request(document.getElementById('width').value, document.getElementById('thickness').value);
+
+document.getElementById('rebuild').onclick = () =>
+  request(document.getElementById('width').value, document.getElementById('thickness').value);
 document.getElementById('dl').onclick = () => {
   if (!lastStl) return;
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([lastStl], { type: 'model/stl' }));
-  a.download = 'bracket.stl'; a.click();
+  a.download = `bracket-${want.width}x${want.thickness}mm.stl`; a.click();
 };
 
 // ---------- XR: trigger cycles width; grip grabs the part ----------
-const widths = [40, 60, 80, 100];
-let wi = 1;
 function addXRButton(text, mode, opts) {
   if (!navigator.xr) return;
   navigator.xr.isSessionSupported(mode).then(ok => {
@@ -198,9 +205,10 @@ for (let i = 0; i < 2; i++) {
   scene.add(ctl);
   ctl.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -0.3)]), new THREE.LineBasicMaterial({ color: 0x9fc4ff })));
   ctl.addEventListener('selectstart', () => {
-    if (!core) return;
-    wi = (wi + 1) % widths.length;
-    try { setParam('width', widths[wi]); } catch (e) { setLabel('Error', String(e).slice(0, 40)); }
+    const i = widths.indexOf(want ? want.width : 60);
+    const w = widths[(i + 1) % widths.length];
+    document.getElementById('width').value = w;
+    request(w, want ? want.thickness : document.getElementById('thickness').value);
   });
   ctl.addEventListener('squeezestart', () => { ctl.attach(holder); });
   ctl.addEventListener('squeezeend', () => { scene.attach(holder); });
