@@ -8,20 +8,34 @@ used under its MIT / Apache-2.0 licence. 3D_CAD is an independent project and is
 with or endorsed by SolidCraft. Designs use SolidCraft's design-file format, so they open in
 SolidCraft with their timeline and parameters intact.
 
-## Phase 0: engine test (this version)
+## Phase 1: viewer and millimetre keypad (this version)
 
-`index.html` loads the engine compiled to WebAssembly, builds SolidCraft's example bracket from
-12 commands, and shows it at true size. Change Width or Thickness and it rebuilds.
+Open the page, wait for the engine to download (about 63 MB the first time; the browser keeps it
+after that), and a part appears at true size.
 
-On the Quest 3: open the page in the Quest browser, wait for the engine to download (about 63 MB
-the first time), then press **Enter VR** or **Passthrough (AR)**.
+**On a PC**
 
-- **Trigger:** cycle the bracket width through 40, 60, 80 and 100 mm. The engine runs in a
-  background worker (`engine-worker.js`), so the view never freezes while a part rebuilds.
-  The four widths are pre-built after loading, so presses are instant; any other size shows a
-  stretched preview at once and the exact part as soon as it is built. The label shows the
-  rebuild and mesh times.
-- **Grip:** grab and move the part.
+- **Open design…** or drag a file onto the page: a SolidCraft design file (`.json`) or a
+  command script in the format of SolidCraft's `examples/*.json`. **Examples** has a bracket and an
+  open box. `?example=open-box` in the address opens that example first.
+- The design's named parameters are listed. Type a value and press Enter: a plain number uses the
+  parameter's unit (`2.5` means 2.5 mm), and expressions such as `width/2` work too.
+- If a value can't be built (say a wall thicker than the box), the old value is put back and the
+  reason is shown.
+- **Undo / Redo**, **Save design** (SolidCraft design file, opens in SolidCraft with its timeline)
+  and **Download STL** (named with the part's size).
+
+**On the Quest 3** (**Enter VR** or **Passthrough (AR)**)
+
+- The part appears about 40 cm in front of you, with its size in mm above it and a 1 cm grid.
+- **Wrist keypad** on your left hand. Point with the right controller and pull the trigger to
+  press: pick a parameter, type the value, press **Enter**. ▲/▼ scroll long parameter lists.
+  **Bring here** puts the part back in front of you; **STL** downloads it.
+- **Grip** (either hand): grab the part and hold it up against the real thing it has to fit.
+- **Right thumbstick:** turn the part.
+
+The engine runs in a background worker (`engine-worker.js`), so the view never freezes while a part
+rebuilds.
 
 ## Building the engine
 

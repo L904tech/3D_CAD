@@ -3,17 +3,30 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>3D_CAD – Phase 0 engine test</title>
+<title>3D_CAD – Phase 1</title>
 <style>
   html, body { margin: 0; height: 100%; background: #1b1e23; color: #e8e8e8; font: 15px system-ui, sans-serif; overflow: hidden; }
-  #panel { position: absolute; top: 10px; left: 10px; background: rgba(20,22,26,.88); padding: 12px 14px; border-radius: 8px; max-width: 330px; z-index: 2; }
-  #panel h1 { font-size: 16px; margin: 0 0 8px; }
-  label { display: flex; justify-content: space-between; gap: 8px; margin: 4px 0; align-items: center; }
-  input[type=number] { width: 80px; background: #2a2e35; color: #fff; border: 1px solid #444; border-radius: 4px; padding: 3px 5px; font-size: 15px; }
-  button { margin-top: 8px; background: #3d7be0; color: #fff; border: 0; border-radius: 5px; padding: 6px 10px; font-size: 14px; }
-  #log { font: 12px ui-monospace, monospace; white-space: pre-wrap; margin-top: 8px; max-height: 220px; overflow: auto; color: #b8c4d0; }
+  #panel { position: absolute; top: 10px; left: 10px; background: rgba(20,22,26,.9); padding: 12px 14px; border-radius: 8px; width: 320px; z-index: 2; max-height: calc(100% - 100px); overflow: auto; }
+  #panel h1 { font-size: 16px; margin: 0 0 2px; }
+  #design { color: #9fc4ff; margin-bottom: 8px; }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+  button, select { background: #3d7be0; color: #fff; border: 0; border-radius: 5px; padding: 6px 10px; font-size: 14px; cursor: pointer; }
+  button:disabled { background: #444a55; color: #999; cursor: default; }
+  select { background: #2a2e35; border: 1px solid #444; }
+  table { width: 100%; border-collapse: collapse; margin: 6px 0; }
+  td { padding: 3px 2px; }
+  td.name { color: #cfd8e3; }
+  td.unit { color: #8894a3; width: 30px; }
+  input.expr { width: 120px; background: #2a2e35; color: #fff; border: 1px solid #444; border-radius: 4px; padding: 4px 6px; font-size: 15px; }
+  input.expr.pending { border-color: #e0a33d; }
+  #size { color: #b8c4d0; font-size: 13px; margin: 4px 0; }
+  #msg { font-size: 13px; margin: 6px 0; min-height: 18px; }
+  #msg.err { color: #ff8a80; }
+  #log { font: 12px ui-monospace, monospace; white-space: pre-wrap; margin-top: 6px; max-height: 110px; overflow: auto; color: #8894a3; }
+  #help { font-size: 12px; color: #8894a3; margin-top: 8px; line-height: 1.4; }
   #xrbuttons { position: absolute; bottom: 20px; width: 100%; display: flex; justify-content: center; gap: 12px; z-index: 2; }
   #xrbuttons button { font-size: 16px; padding: 10px 16px; }
+  #drop { position: absolute; inset: 0; border: 4px dashed #3d7be0; display: none; z-index: 3; pointer-events: none; }
 </style>
 <script type="importmap">
 { "imports": {
@@ -24,24 +37,52 @@
 </head>
 <body>
 <div id="panel">
-  <h1>3D_CAD · engine test</h1>
-  <label>Width (mm) <input id="width" type="number" value="60" step="1"></label>
-  <label>Thickness (mm) <input id="thickness" type="number" value="6" step="0.5"></label>
-  <button id="rebuild">Rebuild</button>
-  <button id="dl">Download STL</button>
-  <div id="log">Loading engine…</div>
+  <h1>3D_CAD</h1>
+  <div id="design">Loading engine…</div>
+  <div class="row">
+    <button id="open">Open design…</button>
+    <select id="examples"><option value="">Examples…</option><option value="bracket">Bracket</option><option value="open-box">Open box</option></select>
+    <input id="file" type="file" accept=".json,application/json" hidden>
+  </div>
+  <table id="params"></table>
+  <div id="size"></div>
+  <div id="msg"></div>
+  <div class="row">
+    <button id="undo" disabled>Undo</button>
+    <button id="redo" disabled>Redo</button>
+    <button id="reset">Reset view</button>
+  </div>
+  <div class="row">
+    <button id="save" disabled>Save design</button>
+    <button id="stl" disabled>Download STL</button>
+  </div>
+  <div id="help">Type a value in mm (or an expression like <code>width/2</code>) and press Enter.
+    Open or drop a SolidCraft design (.json). In the headset: wrist keypad on your left hand,
+    point and pull the right trigger to press keys, grip to grab the part, right stick to turn it.</div>
+  <div id="log"></div>
 </div>
 <div id="xrbuttons"></div>
+<div id="drop"></div>
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 
-const logEl = document.getElementById('log');
+const $ = id => document.getElementById(id);
 const lines = [];
-function log(s) { lines.unshift(s); logEl.textContent = lines.slice(0, 14).join('\n'); console.log(s); window.__log = lines; }
+function log(s) { lines.unshift(s); $('log').textContent = lines.slice(0, 12).join('\n'); console.log(s); window.__log = lines; }
 
-// ---------- scene (units: metres; the model is in mm, scaled 1:1000 = true size) ----------
+// ---------------- state ----------------
+const state = {
+  ready: false, name: '', params: [], bodies: [], undo: 0, redo: 0,
+  stl: null, busy: false, message: '', error: false, loadPct: 0,
+  selected: 0,      // parameter chosen on the wrist keypad
+  entry: '',        // what's been typed on the keypad
+  scroll: 0,        // first parameter row shown on the keypad
+};
+window.__state = state;
+
+// ---------------- scene (metres; the model is in mm, scaled 1:1000 = true size) ----------------
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
@@ -51,137 +92,291 @@ const scene = new THREE.Scene();
 const bg = new THREE.Color(0x1b1e23);
 scene.background = bg;
 const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.01, 50);
-camera.position.set(0.12, 1.45, 0.28);
 const controls = new OrbitControls(camera, renderer.domElement);
-controls.target.set(0, 1.3, 0);
-controls.update();
 scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 2.2));
 const sun = new THREE.DirectionalLight(0xffffff, 2); sun.position.set(1, 3, 2); scene.add(sun);
-const grid = new THREE.GridHelper(0.2, 20, 0x667788, 0x333a44); grid.position.y = 1.3; scene.add(grid);
 
 const holder = new THREE.Group();            // grabbed/moved in VR
 holder.position.set(0, 1.3, 0);
 scene.add(holder);
+const grid = new THREE.GridHelper(0.2, 20, 0x667788, 0x333a44); holder.add(grid);   // 1 cm squares
 const partGroup = new THREE.Group();
 partGroup.scale.setScalar(0.001);             // mm -> m
 partGroup.rotation.x = -Math.PI / 2;          // CAD Z-up -> three Y-up
 holder.add(partGroup);
-const material = new THREE.MeshStandardMaterial({ color: 0xd9822b, metalness: 0.1, roughness: 0.55 });
-let mesh = null;
+const material = new THREE.MeshStandardMaterial({ color: 0xd9822b, metalness: 0.1, roughness: 0.55, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+const edgeMaterial = new THREE.LineBasicMaterial({ color: 0x3a2410 });
+let mesh = null, edges = null;
 
-// floating status label for inside the headset
-const labelCanvas = document.createElement('canvas'); labelCanvas.width = 1024; labelCanvas.height = 256;
-const labelTex = new THREE.CanvasTexture(labelCanvas);
-const label = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.04), new THREE.MeshBasicMaterial({ map: labelTex, transparent: true }));
-label.position.set(0, 0.075, -0.07); holder.add(label);
-function setLabel(t1, t2) {
-  const c = labelCanvas.getContext('2d');
-  c.clearRect(0, 0, 1024, 256); c.fillStyle = 'rgba(20,22,26,0.85)'; c.fillRect(0, 0, 1024, 256);
-  c.fillStyle = '#fff'; c.font = 'bold 64px system-ui'; c.fillText(t1, 30, 95);
-  c.fillStyle = '#9fc4ff'; c.font = '48px system-ui'; c.fillText(t2, 30, 190);
-  labelTex.needsUpdate = true;
+// size label floating over the part
+const label = makeCanvasPlane(1024, 192, 0.16, 0.03);
+holder.add(label.mesh);
+function drawLabel() {
+  const { ctx: c, w, h } = label;
+  c.clearRect(0, 0, w, h); c.fillStyle = 'rgba(20,22,26,0.85)'; roundRect(c, 0, 0, w, h, 30); c.fill();
+  const box = sizeOf();
+  c.fillStyle = state.error ? '#ff8a80' : '#fff'; c.font = 'bold 60px system-ui';
+  c.fillText(state.error ? 'Kept last good part' : box ? `${fmt(box[0])} × ${fmt(box[1])} × ${fmt(box[2])} mm` : state.name || 'Loading…', 30, 80);
+  c.fillStyle = '#9fc4ff'; c.font = '44px system-ui';
+  c.fillText(clip(c, state.busy ? 'Building…' : state.message || state.name, w - 60), 30, 155);
+  label.tex.needsUpdate = true;
 }
 
-// ---------- engine (runs in a background worker so the headset never freezes) ----------
+function makeCanvasPlane(w, h, mw, mh) {
+  const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
+  const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(mw, mh), new THREE.MeshBasicMaterial({ map: tex, transparent: true }));
+  return { canvas, ctx: canvas.getContext('2d'), tex, mesh, w, h };
+}
+function roundRect(c, x, y, w, h, r) { c.beginPath(); c.roundRect(x, y, w, h, r); }
+function clip(c, s, max) { s = String(s || ''); while (s.length > 1 && c.measureText(s).width > max) s = s.slice(0, -2) + '…'; return s; }
+const fmt = v => (Math.round(v * 100) / 100).toString();
+
+function sizeOf() {
+  if (!state.bodies.length) return null;
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  for (const b of state.bodies) for (let i = 0; i < 3; i++) { min[i] = Math.min(min[i], b.bbox.min[i]); max[i] = Math.max(max[i], b.bbox.max[i]); }
+  return max.map((m, i) => m - min[i]);
+}
+
+// ---------------- engine (in a background worker, so the headset never freezes) ----------------
 const loader = new STLLoader();
 const worker = new Worker(new URL('./engine-worker.js', import.meta.url), { type: 'module' });
-const cache = new Map();       // "width|thickness" -> { geo, stl, rebuild, mesh }
-const queued = new Set();      // sizes asked of the worker and not back yet
-const widths = [40, 60, 80, 100];
-let want = null;               // the size the user last asked for
-let shownWidth = null;         // the true width of the mesh on screen (before any preview stretch)
-let lastStl = null, ready = false, nextId = 1;
-const key = (w, t) => `${w}|${t}`;
+let nextId = 1;
+const send = msg => { worker.postMessage({ ...msg, id: nextId++ }); };
 
-function toGeometry(bytes) {
+function showMesh(bytes) {
   const geo = loader.parse(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
   geo.computeVertexNormals();
   geo.computeBoundingBox();
   const c = new THREE.Vector3(); geo.boundingBox.getCenter(c); geo.translate(-c.x, -c.y, -geo.boundingBox.min.z);
-  return geo;
+  const eg = new THREE.EdgesGeometry(geo, 25);
+  if (!mesh) { mesh = new THREE.Mesh(geo, material); edges = new THREE.LineSegments(eg, edgeMaterial); partGroup.add(mesh, edges); }
+  else { mesh.geometry.dispose(); edges.geometry.dispose(); mesh.geometry = geo; edges.geometry = eg; }
+  const s = sizeOf();
+  label.mesh.position.set(0, (s ? s[2] : 30) / 1000 + 0.03, 0);
+  grid.scale.setScalar(s ? Math.max(1, Math.ceil(Math.max(s[0], s[1]) * 1.4 / 200)) : 1);
+  return geo.attributes.position.count / 3;
 }
-
-function display(width, thickness, entry, fromCache) {
-  if (!mesh) { mesh = new THREE.Mesh(entry.geo, material); partGroup.add(mesh); }
-  else mesh.geometry = entry.geo;   // cached geometries are kept, so no dispose here
-  mesh.scale.set(1, 1, 1);
-  shownWidth = width;
-  lastStl = entry.stl;
-  const tris = entry.geo.attributes.position.count / 3;
-  const how = fromCache ? 'instant (pre-built)' : `rebuild ${entry.rebuild.toFixed(0)} ms · mesh ${entry.mesh.toFixed(0)} ms`;
-  log(`width ${width}, thickness ${thickness} mm: ${how}, ${tris} triangles`);
-  setLabel(`width = ${width} mm`, how);
-}
-
-// Instant feedback while the exact part is being built: stretch the current mesh along its width.
-function preview(width) {
-  if (!mesh || !shownWidth) return;
-  mesh.scale.set(1, width / shownWidth, 1);   // CAD Y is the extrude (width) direction
-}
-
-function ask(width, thickness, urgent) {
-  const k = key(width, thickness);
-  if (queued.has(k) && !urgent) return;
-  queued.add(k);
-  worker.postMessage({ type: 'build', id: nextId++, width, thickness, urgent });
-}
-
-// Pre-build every trigger width at the current thickness, so presses are instant.
-function prebuild() {
-  if (!want) return;
-  for (const w of widths) if (!cache.has(key(w, want.thickness))) ask(w, want.thickness, false);
-}
-
-function request(width, thickness) {
-  width = Number(width); thickness = Number(thickness);
-  if (!(width > 0) || !(thickness > 0)) { log('Width and thickness must be above 0'); return; }
-  if (want && want.thickness !== thickness) worker.postMessage({ type: 'clear-background' });
-  if (want && want.thickness !== thickness) for (const k of [...queued]) if (!k.endsWith(`|${thickness}`)) queued.delete(k);
-  want = { width, thickness };
-  const hit = cache.get(key(width, thickness));
-  if (hit) { display(width, thickness, hit, true); prebuild(); return; }
-  preview(width);
-  setLabel(`width = ${width} mm`, ready ? 'building…' : 'engine still loading…');
-  ask(width, thickness, true);
-}
-window.request = request;
 
 worker.onmessage = ({ data }) => {
   if (data.type === 'progress') {
-    logEl.textContent = `Downloading engine… ${data.pct}%`;
-    setLabel('Loading engine…', `${data.pct}% of about 63 MB (first time only)`);
+    state.loadPct = data.pct;
+    $('design').textContent = `Downloading engine… ${data.pct}% (about 63 MB, first time only)`;
+    state.message = `Engine ${data.pct}% of about 63 MB`; drawLabel(); drawPad();
   } else if (data.type === 'ready') {
-    ready = true;
+    state.ready = true;
     log(`Engine loaded in ${data.loadMs.toFixed(0)} ms`);
     window.__ready = true;
-  } else if (data.type === 'built') {
-    const k = key(data.width, data.thickness);
-    queued.delete(k);
-    const entry = { geo: toGeometry(data.stl), stl: data.stl, rebuild: data.rebuild, mesh: data.mesh };
-    cache.set(k, entry);
-    if (want && want.width === data.width && want.thickness === data.thickness) {
-      display(data.width, data.thickness, entry, false);
-      prebuild();
-    }
+  } else if (data.type === 'busy') {
+    // more edits waiting; the part is shown once they're all done
+  } else if (data.type === 'model') {
+    const firstOfDesign = state.name !== data.name || state.params.map(p => p.name).join() !== data.params.map(p => p.name).join();
+    Object.assign(state, { name: data.name, params: data.params, bodies: data.bodies, undo: data.undo, redo: data.redo, stl: data.stl, busy: false, error: false });
+    if (firstOfDesign) { state.selected = 0; state.scroll = 0; state.entry = ''; }
+    const tris = showMesh(data.stl);
+    if (firstOfDesign && !renderer.xr.isPresenting) resetPart();
+    state.message = data.problems.length ? 'Warning: ' + data.problems[0] : `Rebuilt in ${(data.rebuild + data.mesh).toFixed(0)} ms`;
+    log(`${data.name}: rebuild ${data.rebuild.toFixed(0)} ms · mesh ${data.mesh.toFixed(0)} ms · ${tris} triangles`);
+    window.__models = (window.__models || 0) + 1;
+    refresh();
+  } else if (data.type === 'saved') {
+    download(new Blob([data.text], { type: 'application/json' }), `${safe(data.name)}.json`);
+    log('Saved design ' + safe(data.name) + '.json');
   } else if (data.type === 'error') {
-    log('ERROR: ' + data.message); setLabel('Engine error', data.message.slice(0, 40)); window.__error = data.message;
+    state.busy = false; state.error = true; state.message = data.message;
+    log('ERROR: ' + data.message); window.__error = data.message;
+    refresh();
   }
 };
 worker.onerror = e => { log('ERROR: worker ' + (e.message || e)); window.__error = String(e.message || e); };
 
-setLabel('Loading engine…', 'about 63 MB the first time');
-request(document.getElementById('width').value, document.getElementById('thickness').value);
+function busy(msg) { state.busy = true; state.error = false; state.message = msg || ''; refresh(); }
 
-document.getElementById('rebuild').onclick = () =>
-  request(document.getElementById('width').value, document.getElementById('thickness').value);
-document.getElementById('dl').onclick = () => {
-  if (!lastStl) return;
+function openText(text, name) {
+  try { JSON.parse(text); } catch { return fail(`${name} isn't a JSON file`); }
+  busy('Opening ' + name);
+  send({ type: 'open', text, name });
+}
+async function openExample(id) {
+  const res = await fetch(`examples/${id}.json`);
+  openText(await res.text(), id);
+}
+function setParam(name, typed) {
+  const p = state.params.find(q => q.name === name);
+  if (!p) return;
+  let expr = String(typed).trim();
+  if (!expr) return;
+  // a plain number gets the parameter's unit, so "2.5" means 2.5 mm
+  if (/^[-+]?(\d+\.?\d*|\.\d+)$/.test(expr) && p.unit) expr = `${expr} ${p.unit}`;
+  busy(`${name} = ${expr}`);
+  send({ type: 'set', name, expression: expr });
+}
+window.setParam = setParam;
+function fail(msg) { state.error = true; state.message = msg; log('ERROR: ' + msg); refresh(); }
+
+const safe = s => String(s || 'design').replace(/[^\w\- ]+/g, '_').trim() || 'design';
+function download(blob, filename) {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([lastStl], { type: 'model/stl' }));
-  a.download = `bracket-${want.width}x${want.thickness}mm.stl`; a.click();
-};
+  a.href = URL.createObjectURL(blob); a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+function downloadStl() {
+  if (!state.stl) return;
+  const s = sizeOf();
+  download(new Blob([state.stl], { type: 'model/stl' }), `${safe(state.name)}${s ? ' ' + s.map(fmt).join('x') + 'mm' : ''}.stl`);
+}
 
-// ---------- XR: trigger cycles width; grip grabs the part ----------
+// ---------------- desktop panel ----------------
+function refresh() {
+  $('design').textContent = state.name ? state.name : state.ready ? 'No design open' : $('design').textContent;
+  const tbl = $('params');
+  const names = state.params.map(p => p.name).join('|');
+  if (tbl.dataset.names !== names) {
+    tbl.dataset.names = names;
+    tbl.innerHTML = '';
+    for (const p of state.params) {
+      const tr = tbl.insertRow();
+      tr.insertCell().textContent = p.name; tr.cells[0].className = 'name';
+      const inp = document.createElement('input'); inp.className = 'expr'; inp.dataset.name = p.name;
+      inp.onkeydown = e => { if (e.key === 'Enter') inp.blur(); else if (e.key === 'Escape') { inp.value = inp.dataset.current; inp.blur(); } };
+      inp.oninput = () => inp.classList.toggle('pending', inp.value !== inp.dataset.current);
+      inp.onblur = () => { if (inp.value !== inp.dataset.current) { inp.classList.remove('pending'); setParam(p.name, inp.value); } };
+      tr.insertCell().appendChild(inp);
+      tr.insertCell().className = 'unit';
+    }
+    if (!state.params.length && state.name) tbl.innerHTML = '<tr><td>This design has no named parameters.</td></tr>';
+  }
+  for (const inp of tbl.querySelectorAll('input')) {
+    const p = state.params.find(q => q.name === inp.dataset.name);
+    if (!p) continue;
+    inp.dataset.current = p.expression;
+    if (document.activeElement !== inp) { inp.value = p.expression; inp.classList.remove('pending'); }
+    inp.title = p.comment || '';
+    inp.closest('tr').cells[2].textContent = String(p.expression).match(/^[-+\d.\s]+[a-z]+$/i) ? '' : `= ${fmt(p.value)}`;
+  }
+  const s = sizeOf();
+  const vol = state.bodies.reduce((a, b) => a + (b.volume || 0), 0);
+  $('size').textContent = s ? `Size ${s.map(fmt).join(' × ')} mm · volume ${(vol / 1000).toFixed(1)} cm³` : '';
+  $('msg').textContent = state.busy ? 'Building… ' + state.message : state.message;
+  $('msg').className = state.error ? 'err' : '';
+  $('undo').disabled = !state.undo; $('redo').disabled = !state.redo;
+  $('save').disabled = $('stl').disabled = !state.name;
+  drawLabel(); drawPad();
+}
+
+$('open').onclick = () => $('file').click();
+$('file').onchange = async () => { const f = $('file').files[0]; if (f) openText(await f.text(), f.name); $('file').value = ''; };
+$('examples').onchange = () => { const v = $('examples').value; $('examples').value = ''; if (v) openExample(v); };
+$('undo').onclick = () => { busy('Undo'); send({ type: 'undo' }); };
+$('redo').onclick = () => { busy('Redo'); send({ type: 'redo' }); };
+$('save').onclick = () => send({ type: 'save' });
+$('stl').onclick = downloadStl;
+$('reset').onclick = () => resetPart();
+addEventListener('dragover', e => { e.preventDefault(); $('drop').style.display = 'block'; });
+addEventListener('dragleave', e => { if (!e.relatedTarget) $('drop').style.display = 'none'; });
+addEventListener('drop', async e => {
+  e.preventDefault(); $('drop').style.display = 'none';
+  const f = e.dataTransfer.files[0]; if (f) openText(await f.text(), f.name);
+});
+
+// ---------------- wrist keypad (VR) ----------------
+const PW = 768, PH = 1024;
+const pad = makeCanvasPlane(PW, PH, 0.12, 0.16); window.__padCanvas = pad.canvas;
+pad.mesh.material.side = THREE.DoubleSide;
+pad.mesh.visible = false;
+let hoverKey = null, pressedKey = null, pressedUntil = 0;
+const ROWS = 5;   // parameter rows shown at once
+
+// buttons in canvas pixels: [id, label, x, y, w, h]
+function layout() {
+  const keys = [];
+  const top = 150, rh = 66;
+  for (let i = 0; i < ROWS; i++) keys.push([`p${i}`, '', 20, top + i * rh, 640, rh - 8]);
+  keys.push(['up', '▲', 670, top, 78, rh * 2 - 8], ['down', '▼', 670, top + rh * 3, 78, rh * 2 - 8]);
+  const kx = 20, ky = 560, kw = 176, kh = 78, g = 8;
+  const grid = [['7', '8', '9', 'del'], ['4', '5', '6', 'clr'], ['1', '2', '3', 'neg'], ['0', '.', 'enter']];
+  grid.forEach((row, r) => row.forEach((k, c) => {
+    const w = k === 'enter' ? kw * 2 + g : kw;
+    keys.push([k, { del: '⌫', clr: 'C', neg: '±', enter: 'Enter' }[k] || k, kx + c * (kw + g), ky + r * (kh + g), w, kh]);
+  }));
+  const by = ky + 4 * (kh + g) + 6, bw = (PW - 40 - 3 * g) / 4;
+  [['undo', 'Undo'], ['redo', 'Redo'], ['place', 'Bring here'], ['stl', 'STL']].forEach(([k, t], i) =>
+    keys.push([k, t, 20 + i * (bw + g), by, bw, 70]));
+  return keys;
+}
+const KEYS = layout();
+
+function drawPad() {
+  const { ctx: c } = pad;
+  c.clearRect(0, 0, PW, PH);
+  c.fillStyle = 'rgba(18,20,24,0.94)'; roundRect(c, 0, 0, PW, PH, 36); c.fill();
+  c.fillStyle = '#9fc4ff'; c.font = 'bold 40px system-ui';
+  c.fillText(clip(c, state.name || (state.ready ? 'No design open' : `Loading engine ${state.loadPct}%`), PW - 40), 24, 52);
+  c.font = '32px system-ui'; c.fillStyle = state.error ? '#ff8a80' : '#b8c4d0';
+  c.fillText(clip(c, state.busy ? 'Building…' : state.message, PW - 40), 24, 96);
+  // typed entry
+  const p = state.params[state.selected];
+  c.fillStyle = '#2a2e35'; roundRect(c, 20, 470, PW - 40, 76, 14); c.fill();
+  c.font = 'bold 46px system-ui'; c.fillStyle = '#fff';
+  const caret = Math.floor(performance.now() / 500) % 2 ? '' : '|';
+  c.fillText(clip(c, p ? `${p.name} = ${state.entry}${caret}${state.entry && p.unit ? ' ' + p.unit : ''}` : '—', PW - 80), 40, 525);
+  for (const [id, text, x, y, w, h] of KEYS) {
+    let t = text, sel = false, dim = false;
+    if (id[0] === 'p' && id.length === 2) {
+      const i = state.scroll + Number(id[1]); const q = state.params[i];
+      if (!q) continue;
+      sel = i === state.selected;
+      c.fillStyle = id === hoverKey ? '#3a4f72' : sel ? '#2f4a7a' : '#262a31'; roundRect(c, x, y, w, h, 12); c.fill();
+      c.font = '36px system-ui'; c.fillStyle = '#cfd8e3'; c.fillText(clip(c, q.name, 330), x + 18, y + 42);
+      c.fillStyle = '#fff'; c.textAlign = 'right'; c.fillText(clip(c, q.expression, 280), x + w - 18, y + 42); c.textAlign = 'left';
+      continue;
+    }
+    if (id === 'up') dim = state.scroll === 0;
+    if (id === 'down') dim = state.scroll + ROWS >= state.params.length;
+    if (id === 'undo') dim = !state.undo;
+    if (id === 'redo') dim = !state.redo;
+    const pressed = id === pressedKey && performance.now() < pressedUntil;
+    c.fillStyle = pressed ? '#6ea0ff' : id === hoverKey && !dim ? '#4b5b75' : id === 'enter' ? '#3d7be0' : '#343a44';
+    roundRect(c, x, y, w, h, 14); c.fill();
+    c.fillStyle = dim ? '#6a7280' : '#fff'; c.font = `${t.length > 3 ? 32 : 44}px system-ui`; c.textAlign = 'center';
+    c.fillText(t, x + w / 2, y + h / 2 + 15); c.textAlign = 'left';
+  }
+  pad.tex.needsUpdate = true;
+}
+
+function press(id) {
+  pressedKey = id; pressedUntil = performance.now() + 150;
+  const p = state.params[state.selected];
+  if (/^p\d$/.test(id)) {
+    const i = state.scroll + Number(id[1]);
+    if (state.params[i]) { state.selected = i; state.entry = ''; }
+  } else if (id === 'up') state.scroll = Math.max(0, state.scroll - 1);
+  else if (id === 'down') state.scroll = Math.max(0, Math.min(state.params.length - ROWS, state.scroll + 1));
+  else if (/^\d$/.test(id)) { if (state.entry.length < 10) state.entry += id; }
+  else if (id === '.') { if (!state.entry.includes('.')) state.entry += state.entry.replace('-', '') ? '.' : '0.'; }
+  else if (id === 'neg') state.entry = state.entry.startsWith('-') ? state.entry.slice(1) : '-' + state.entry;
+  else if (id === 'del') state.entry = state.entry.slice(0, -1);
+  else if (id === 'clr') state.entry = '';
+  else if (id === 'enter') { if (p && state.entry && state.entry !== '-') { setParam(p.name, state.entry); state.entry = ''; } }
+  else if (id === 'undo') { if (state.undo) { busy('Undo'); send({ type: 'undo' }); } }
+  else if (id === 'redo') { if (state.redo) { busy('Redo'); send({ type: 'redo' }); } }
+  else if (id === 'place') resetPart();
+  else if (id === 'stl') downloadStl();
+  drawPad();
+}
+window.__press = press;
+
+function keyAt(uv) {
+  const x = uv.x * PW, y = (1 - uv.y) * PH;
+  for (const [id, , kx, ky, w, h] of KEYS) if (x >= kx && x <= kx + w && y >= ky && y <= ky + h) {
+    if (/^p\d$/.test(id) && !state.params[state.scroll + Number(id[1])]) return null;
+    return id;
+  }
+  return null;
+}
+
+// ---------------- XR ----------------
 function addXRButton(text, mode, opts) {
   if (!navigator.xr) return;
   navigator.xr.isSessionSupported(mode).then(ok => {
@@ -190,38 +385,113 @@ function addXRButton(text, mode, opts) {
     b.onclick = async () => {
       const s = await navigator.xr.requestSession(mode, opts);
       if (mode === 'immersive-ar') scene.background = null;
-      s.addEventListener('end', () => { scene.background = bg; });
+      s.addEventListener('end', () => { scene.background = bg; pad.mesh.visible = false; resetPart(); });
       renderer.xr.setReferenceSpaceType('local-floor');
       await renderer.xr.setSession(s);
+      placeOnNextFrame = true;
     };
-    document.getElementById('xrbuttons').appendChild(b);
+    $('xrbuttons').appendChild(b);
   });
 }
 addXRButton('Enter VR', 'immersive-vr', { optionalFeatures: ['local-floor', 'hand-tracking'] });
 addXRButton('Passthrough (AR)', 'immersive-ar', { optionalFeatures: ['local-floor', 'hand-tracking'] });
 
+let placeOnNextFrame = false;
+// Put the part about 40 cm in front of you, a little below eye level, facing you.
+function resetPart() {
+  if (!renderer.xr.isPresenting) {
+    scene.attach(holder);
+    holder.position.set(0, 1.3, 0); holder.quaternion.identity();
+    const s = sizeOf(); const r = Math.max(0.08, (s ? Math.max(...s) : 60) / 1000 * 2.2);
+    camera.position.set(r * 0.6, 1.3 + r * 0.55, r);
+    controls.target.set(0, 1.3 + (s ? s[2] / 2000 : 0.015), 0); controls.update();
+    return;
+  }
+  const head = renderer.xr.getCamera();
+  const pos = new THREE.Vector3(), dir = new THREE.Vector3();
+  head.getWorldPosition(pos); head.getWorldDirection(dir);
+  dir.y = 0; if (dir.lengthSq() < 1e-6) dir.set(0, 0, -1); dir.normalize();
+  scene.attach(holder);
+  holder.position.copy(pos).addScaledVector(dir, 0.4); holder.position.y = pos.y - 0.25;
+  holder.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(-dir.x, -dir.z));
+}
+
+const raycaster = new THREE.Raycaster();
+const hands = [];
 for (let i = 0; i < 2; i++) {
   const ctl = renderer.xr.getController(i);
-  scene.add(ctl);
-  ctl.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -0.3)]), new THREE.LineBasicMaterial({ color: 0x9fc4ff })));
-  ctl.addEventListener('selectstart', () => {
-    const i = widths.indexOf(want ? want.width : 60);
-    const w = widths[(i + 1) % widths.length];
-    document.getElementById('width').value = w;
-    request(w, want ? want.thickness : document.getElementById('thickness').value);
+  const grip = renderer.xr.getControllerGrip(i);
+  scene.add(ctl, grip);
+  const ray = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]), new THREE.LineBasicMaterial({ color: 0x9fc4ff }));
+  ray.scale.z = 0.3; ctl.add(ray);
+  const dot = new THREE.Mesh(new THREE.SphereGeometry(0.003), new THREE.MeshBasicMaterial({ color: 0xffffff })); dot.visible = false; scene.add(dot);
+  const hand = { ctl, grip, ray, dot, handedness: '', gamepad: null, holding: false };
+  hands.push(hand);
+  ctl.addEventListener('connected', e => {
+    hand.handedness = e.data.handedness; hand.gamepad = e.data.gamepad || null;
+    // the keypad rides on the left hand (or the only hand there is)
+    if (hand.handedness === 'left' || !pad.mesh.parent) mountPad(hand);
   });
-  ctl.addEventListener('squeezestart', () => { ctl.attach(holder); });
-  ctl.addEventListener('squeezeend', () => { scene.attach(holder); });
+  ctl.addEventListener('disconnected', () => { hand.handedness = ''; hand.gamepad = null; if (pad.mesh.parent === hand.grip) { pad.mesh.removeFromParent(); const o = hands.find(h => h !== hand && h.handedness); if (o) mountPad(o); } });
+  ctl.addEventListener('selectstart', () => { if (hand.target) press(hand.target); });
+  ctl.addEventListener('squeezestart', () => { hand.holding = true; ctl.attach(holder); });
+  ctl.addEventListener('squeezeend', () => { if (hand.holding) { hand.holding = false; scene.attach(holder); } });
+}
+function mountPad(hand) {
+  hand.grip.add(pad.mesh);
+  // above the wrist, tilted towards your face
+  pad.mesh.position.set(0.02, 0.07, 0.02);
+  pad.mesh.rotation.set(-Math.PI / 4, 0.35, 0);
+  pad.mesh.visible = true;
+  drawPad();
+}
+
+const _m = new THREE.Matrix4();
+function updateHands(dt) {
+  let hover = null;
+  for (const h of hands) {
+    h.target = null; h.dot.visible = false; h.ray.scale.z = 0.3;
+    if (!h.handedness) continue;
+    // the hand wearing the keypad doesn't point at it
+    if (pad.mesh.visible && pad.mesh.parent !== h.grip) {
+      _m.identity().extractRotation(h.ctl.matrixWorld);
+      raycaster.ray.origin.setFromMatrixPosition(h.ctl.matrixWorld);
+      raycaster.ray.direction.set(0, 0, -1).applyMatrix4(_m);
+      const hit = raycaster.intersectObject(pad.mesh, false)[0];
+      if (hit && hit.distance < 0.6) {
+        h.target = keyAt(hit.uv); hover = h.target || hover;
+        h.ray.scale.z = hit.distance; h.dot.position.copy(hit.point); h.dot.visible = true;
+      }
+    }
+    // right thumbstick turns the part
+    const ax = h.gamepad && h.gamepad.axes;
+    if (ax && h.handedness === 'right' && ax.length >= 4 && Math.abs(ax[2]) > 0.2) holder.rotateY(-ax[2] * 1.8 * dt);
+  }
+  if (hover !== hoverKey) { hoverKey = hover; drawPad(); }
 }
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 });
+const clock = new THREE.Clock();
+let lastCaret = 0;
 renderer.setAnimationLoop(() => {
-  if (!renderer.xr.isPresenting) controls.update();
+  const dt = Math.min(clock.getDelta(), 0.1);
+  if (renderer.xr.isPresenting) {
+    if (placeOnNextFrame) { placeOnNextFrame = false; resetPart(); }
+    updateHands(dt);
+    const now = performance.now();
+    if (pad.mesh.visible && (Math.floor(now / 500) !== lastCaret || now < pressedUntil + 50)) { lastCaret = Math.floor(now / 500); drawPad(); }
+  } else controls.update();
   renderer.render(scene, camera);
 });
+
+// ---------------- start ----------------
+resetPart();
+drawLabel(); drawPad();
+const start = new URLSearchParams(location.search).get('example') || 'bracket';
+openExample(/^[\w-]+$/.test(start) ? start : 'bracket');
 </script>
 </body>
 </html>

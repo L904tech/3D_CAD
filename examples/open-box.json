@@ -1,0 +1,55 @@
+{
+ "name": "Open box",
+ "commands": [
+  {
+   "command": "parameters.change",
+   "params": {
+    "name": "length",
+    "expression": "80 mm"
+   }
+  },
+  {
+   "command": "parameters.change",
+   "params": {
+    "name": "width",
+    "expression": "50 mm"
+   }
+  },
+  {
+   "command": "parameters.change",
+   "params": {
+    "name": "height",
+    "expression": "30 mm"
+   }
+  },
+  {
+   "command": "parameters.change",
+   "params": {
+    "name": "wall",
+    "expression": "2 mm"
+   }
+  },
+  {
+   "command": "solid.box",
+   "params": {
+    "length": "length",
+    "width": "width",
+    "height": "height",
+    "body_name": "Box"
+   }
+  },
+  {
+   "command": "solid.shell",
+   "params": {
+    "thickness": "wall",
+    "faces": [
+     [
+      40,
+      25,
+      30
+     ]
+    ]
+   }
+  }
+ ]
+}
