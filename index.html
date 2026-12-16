@@ -76,6 +76,7 @@
     <div><b id="toolname"></b></div>
     <div class="hint" id="toolhint"></div>
     <table id="toolfields"></table>
+    <div class="row" id="nudge"><button class="alt" data-n="-1,0">◀ X −</button><button class="alt" data-n="1,0">X + ▶</button><button class="alt" data-n="0,-1">▼ Y −</button><button class="alt" data-n="0,1">Y + ▲</button></div>
     <div class="row"><button id="toolok">Add</button><button id="toolclear" class="alt">Clear pick</button><button id="toolcancel" class="alt">Cancel</button></div>
   </div>
 
@@ -299,7 +300,8 @@ worker.onmessage = ({ data }) => {
     state.face = data;
     // put the shape where you pointed, measured from the face's left and bottom edges
     const [u0, , v0] = data.bounds;
-    setXY(data.at[0] - u0, data.at[1] - v0);
+    const st = state.snap, sn = v => st ? Math.round(v / st) * st : v;
+    setXY(sn(data.at[0] - u0), sn(data.at[1] - v0));
     state.error = false; state.message = 'Drag the outline into place, or type From left / From bottom';
     refresh();
   } else if (data.type === 'stl') {
@@ -446,6 +448,14 @@ function moveTo(p) {
   if (fmt(x) === field('x').value && fmt(y) === field('y').value) return;
   setXY(x, y); state.message = `From left ${fmt(x)} mm, from bottom ${fmt(y)} mm`; refresh();
 }
+// Step the shape along the face: dx, dy are -1, 0 or +1 grid steps (1 mm when snap is off).
+function nudge(dx, dy) {
+  if (!state.face || TOOLS[state.tool]?.pick !== 'place') return;
+  const step = state.snap || 1, sn = v => Math.round(v / step) * step;
+  const x = sn(fnum('x') + dx * step), y = sn(fnum('y') + dy * step);
+  setXY(x, y); state.error = false; state.message = `From left ${fmt(x)} mm, from bottom ${fmt(y)} mm`; refresh();
+}
+window.__nudge = nudge;
 function placeAt(pk) {
   if (onFace(pk.point, pk.normal)) moveTo(pk.point);
   else { state.face = null; state.message = 'Reading the face…'; refresh(); send({ type: 'face', point: pk.point }); }
@@ -671,6 +681,7 @@ function refresh() {
   for (const b of tl.children) { b.className = state.tool === b.dataset.tool ? 'on' : 'alt'; b.disabled = !state.ready; }
   $('snap').textContent = `Snap: ${state.snap ? state.snap + ' mm' : 'off'}`;
   $('toolform').style.display = state.tool ? 'block' : 'none';
+  $('nudge').style.display = state.face && TOOLS[state.tool]?.pick === 'place' ? 'flex' : 'none';
   if (state.tool) {
     const t = TOOLS[state.tool];
     $('toolname').textContent = t.name;
@@ -742,10 +753,13 @@ $('toolok').onclick = () => { for (const i of $('toolfields').querySelectorAll('
 window.__place = { placeAt, moveTo, faceUV, onFace };
 $('toolclear').onclick = () => { state.picks = []; state.face = null; drawPicks(); refresh(); };
 $('toolcancel').onclick = () => cancelTool();
+for (const b of $('nudge').children) b.onclick = () => nudge(...b.dataset.n.split(',').map(Number));
 function cycleSnap() { state.snap = state.snap === 1 ? 0.5 : state.snap === 0.5 ? 0 : 1; state.message = `Snap ${state.snap ? state.snap + ' mm' : 'off'}`; refresh(); }
 addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT') return;
   if (e.key === 'Escape' && state.tool) cancelTool();
+  const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowDown: [0, -1], ArrowUp: [0, 1] };
+  if (arrows[e.key] && state.face) { e.preventDefault(); nudge(...arrows[e.key]); }
   if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
 });
 addEventListener('dragover', e => { e.preventDefault(); $('drop').style.display = 'block'; });
@@ -756,7 +770,7 @@ addEventListener('drop', async e => {
 });
 
 // ---------------- wrist keypad (VR) ----------------
-const PW = 768, PH = 1072;
+const PW = 768, PH = 1146;
 const pad = makeCanvasPlane(PW, PH, 0.12, 0.12 * PH / PW); window.__padCanvas = pad.canvas;
 pad.mesh.material.side = THREE.DoubleSide;
 pad.mesh.visible = false;
@@ -779,7 +793,10 @@ function layout() {
     const w = k === 'enter' ? kw * 2 + g : kw;
     keys.push([k, { del: '⌫', clr: 'C', neg: '±', enter: 'Enter' }[k] || k, kx + c * (kw + g), ky + r * (kh + g), w, kh]);
   }));
-  const by = ky + 4 * (kh + g) + 6, bw = (PW - 40 - 3 * g) / 4;
+  const ny = ky + 4 * (kh + g) + 6, bw = (PW - 40 - 3 * g) / 4;
+  // nudge the shape on its face, one grid step a press
+  [['n:-1:0', '◀  X −'], ['n:1:0', 'X +  ▶'], ['n:0:-1', '▼  Y −'], ['n:0:1', 'Y +  ▲']].forEach(([k, t], i) => keys.push([k, t, 20 + i * (bw + g), ny, bw, 64]));
+  const by = ny + 64 + g + 2;
   for (let i = 0; i < 4; i++) keys.push([`b${i}`, '', 20 + i * (bw + g), by, bw, 70]);
   return keys;
 }
@@ -879,6 +896,7 @@ function drawPad() {
       continue;
     }
     if (m === 'toolgrid' || m === 'features') if (/^(\d|\.|del|clr|neg|enter)$/.test(id)) dim = true;
+    if (id.startsWith('n:') && !(state.face && TOOLS[state.tool]?.pick === 'place')) dim = true;
     const pressed = id === pressedKey && performance.now() < pressedUntil;
     c.fillStyle = pressed ? '#6ea0ff' : id === hoverKey && !dim ? '#4b5b75' : id === 'enter' && !dim ? '#3d7be0' : '#343a44';
     roundRect(c, x, y, w, h, 14); c.fill();
@@ -914,6 +932,7 @@ function press(id) {
     if (r && state.entry && state.entry !== '-') { const v = state.entry; state.entry = ''; r.set(v); if (state.selected >= state.scroll + ROWS) state.scroll = state.selected - ROWS + 1; }
     else if (m === 'toolform' && !state.entry) applyTool();   // Enter with nothing typed adds the feature
   }
+  else if (id.startsWith('n:')) { const [, dx, dy] = id.split(':').map(Number); nudge(dx, dy); }
   else if (/^b\d$/.test(id)) {
     const k = bottomButtons()[Number(id[1])][0];
     if (k === 'undo') undo();
@@ -1006,7 +1025,7 @@ for (let i = 0; i < 2; i++) {
     if (state.face && TOOLS[state.tool]?.pick === 'place' && onFace(hand.pick.point, hand.pick.normal)) { hand.dragging = true; moveTo(hand.pick.point); }
     else addPick(hand.pick);
   });
-  ctl.addEventListener('selectend', () => { hand.dragging = false; });
+  ctl.addEventListener('selectend', () => { hand.dragging = false; hand.smooth = null; });
   ctl.addEventListener('squeezestart', () => { hand.holding = true; ctl.attach(holder); });
   ctl.addEventListener('squeezeend', () => { if (hand.holding) { hand.holding = false; scene.attach(holder); } });
 }
@@ -1020,7 +1039,7 @@ function mountPad(hand) {
 }
 
 const _m = new THREE.Matrix4(), _ray = new THREE.Ray();
-let stickAt = 0;
+let stickAt = 0, nudgeAt = 0;
 function updateHands(dt) {
   let hoverK = null, hoverPick = null;
   for (const h of hands) {
@@ -1034,7 +1053,8 @@ function updateHands(dt) {
       raycaster.ray.copy(_ray);
       if (h.dragging) {
         const p = rayOnFace(_ray);
-        if (p) { moveTo(p); h.ray.scale.z = new THREE.Vector3().fromArray(p).applyMatrix4(modelGroup.matrixWorld).distanceTo(_ray.origin); }
+        // smooth out hand tremble: follow the controller only part of the way each frame
+        if (p) { h.smooth = h.smooth ? h.smooth.map((a, k) => a + (p[k] - a) * 0.2) : p; moveTo(h.smooth); h.ray.scale.z = new THREE.Vector3().fromArray(p).applyMatrix4(modelGroup.matrixWorld).distanceTo(_ray.origin); }
         continue;
       }
       const hit = pad.mesh.visible ? raycaster.intersectObject(pad.mesh, false)[0] : null;
@@ -1054,6 +1074,14 @@ function updateHands(dt) {
     // right thumbstick turns the part
     const ax = h.gamepad && h.gamepad.axes;
     if (ax && h.handedness === 'right' && ax.length >= 4 && Math.abs(ax[2]) > 0.2) holder.rotateY(-ax[2] * 1.8 * dt);
+    // left thumbstick: nudge the shape one grid step a flick (held: repeats)
+    if (ax && h.handedness === 'left' && ax.length >= 4 && state.face && (Math.abs(ax[2]) > 0.6 || Math.abs(ax[3]) > 0.6)) {
+      const now = performance.now();
+      if (now - nudgeAt > 220) {
+        nudgeAt = now;
+        if (Math.abs(ax[2]) > Math.abs(ax[3])) nudge(Math.sign(ax[2]), 0); else nudge(0, -Math.sign(ax[3]));
+      }
+    }
     // right thumbstick up/down: pull the shape out / push it in, 1 mm a step (hole: deeper / shallower)
     if (ax && h.handedness === 'right' && ax.length >= 4 && state.face && Math.abs(ax[3]) > 0.6 && Math.abs(ax[3]) > Math.abs(ax[2])) {
       const now = performance.now();

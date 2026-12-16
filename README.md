@@ -21,6 +21,9 @@ empty part instead, and `?example=bracket` opens the bracket.
 2. Move it: drag it on the face (mouse, or hold the trigger in VR), snapping to the grid, or type
    **From left** and **From bottom**: the distance of its centre from the face's left and bottom
    edges, shown on the face as X and Y.
+   For fine positioning, the **X − / X + / Y − / Y +** buttons (on the keypad and the PC panel), the
+   left thumbstick in VR, or the arrow keys on a PC move it one grid step at a time (1 mm, or
+   0.5 mm with snap at 0.5). Dragging in VR is smoothed to take out hand tremble.
 3. Set the size and **Pull + / push −**: a positive number pulls the shape out (adds material, shown
    green), a negative one pushes it in (cuts, shown red). **Cut right through** cuts through the
    whole part. In VR the right thumbstick up/down pulls or pushes 1 mm a step.
