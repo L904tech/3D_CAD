@@ -27,8 +27,18 @@ empty part instead, and `?example=bracket` opens the bracket.
 3. Set the size and **Pull + / push −**: a positive number pulls the shape out (adds material, shown
    green), a negative one pushes it in (cuts, shown red). **Cut right through** cuts through the
    whole part. In VR the right thumbstick up/down pulls or pushes 1 mm a step.
-4. **Add**. The position is kept as parameters too (`pocket1_x`, `pocket1_y` …), so a feature can be
-   moved later by typing new values.
+4. **Add**. The position is kept as parameters too (`pocket1_x`, `pocket1_y` …).
+
+**Changing it later:** on the **Timeline** page choose the feature (e.g. `hole1`) and press **Edit**
+(on a PC, the **Edit** button beside it). It goes back on its face with the grid and preview, so you
+can drag or nudge it, change its sizes, turn a cut into an add, or press **Other face** to move it to
+a different face, then **Update**. It's one undo step. You can also just type new values on the
+Timeline or Sizes page.
+
+**Saving:** **Save design** (on the keypad's middle row, or the PC panel) downloads a SolidCraft design
+file to Downloads; open it again with **Open…** (or in SolidCraft). The page also keeps your latest
+design in the browser after every change, and carries on from it next time you open the page
+(`?new` or `?example=…` in the address start fresh instead).
 
 | Tool | Pick | Sizes (mm) |
 |---|---|---|

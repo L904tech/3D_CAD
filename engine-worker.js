@@ -10,6 +10,8 @@
 //               {type:'save', id}                     -> {type:'saved', text}
 //               {type:'stl', id}                      -> {type:'stl', stl}  (binary STL, all bodies)
 //               {type:'face', id, point}              -> {type:'face', origin, x_dir, y_dir, normal, outline, bounds, at}
+//               {type:'facefor', id, feature}         -> the same, for the face a placed feature sits on
+//               {type:'edit', id, feature, tool, values, picks}  change a placed feature (one undo step)
 // Messages out: progress, ready, model, saved, stl, face, error, busy
 //
 // Every size a tool makes becomes a named user parameter (box1_length, hole1_d …), so it can be
@@ -124,7 +126,9 @@ const mm = v => {
   if (!s) throw new Error('a value is missing');
   return /^[-+]?(\d+\.?\d*|\.\d+)$/.test(s) ? `${s} mm` : s;
 };
-function param(name, value) { exec('parameters.add', { name, expression: mm(value) }); return name; }
+function param(name, value, comment) { exec('parameters.add', { name, expression: mm(value), ...(comment ? { comment } : {}) }); return name; }
+// The x parameter of a placed feature remembers the face it was put on, so it can be edited later.
+const faceNote = (p, n) => `face ${p.map(r3).join(',')} n ${n.map(r3).join(',')}`;
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 
@@ -184,7 +188,7 @@ function sketchShape(tool, picks, v) {
   const t = tag(tool === 'rect' ? (cut ? 'pocket' : 'block') : (cut ? 'cut' : 'boss'));
   const f = openFaceSketch(face.point, `${t} sketch`);
   const [u0, , v0] = f.bounds;
-  const x = param(`${t}_x`, v.x), y = param(`${t}_y`, v.y);
+  const x = param(`${t}_x`, v.x, faceNote(face.point, f.normal)), y = param(`${t}_y`, v.y);
   const centre = [`${r3(u0)} mm + ${x}`, `${r3(v0)} mm + ${y}`];
   const cu = u0 + (num(v.x) || 0), cv = v0 + (num(v.y) || 0);
   let curves;
@@ -212,7 +216,7 @@ function hole(picks, v) {
   let f;
   try { f = openFaceSketch(face.point, 'probe'); } finally { try { exec('sketch.finish'); } catch {} rollBack(start); }
   const t = tag('hole');
-  const x = param(`${t}_x`, v.x), y = param(`${t}_y`, v.y);
+  const x = param(`${t}_x`, v.x, faceNote(face.point, f.normal)), y = param(`${t}_y`, v.y);
   const [u0, , v0] = f.bounds;
   const position = [0, 1, 2].map(i => lin(f.origin[i] + f.x_dir[i] * u0 + f.y_dir[i] * v0, [[f.x_dir[i], x], [f.y_dir[i], y]]));
   const p = { position, diameter: param(`${t}_d`, v.diameter), direction: f.normal.map(n => -r3(n)), name: t };
@@ -264,6 +268,72 @@ function addFeature(tool, picks, v) {
     }
     default: throw new Error(`unknown tool ${tool}`);
   }
+  return t;
+}
+
+// The face a placed feature sits on: from its note, or else a point just inside a corner of its sketch's face.
+// The point you first picked may now be inside the hole or pocket, so look around it on the face.
+function faceOf(feature) {
+  const note = (userParams().find(p => p.name === `${feature}_x`) || {}).comment || '';
+  const m = note.match(/^face (\S+) n (\S+)$/);
+  if (m) {
+    const p = m[1].split(',').map(Number), n = m[2].split(',').map(Number);
+    const a = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const e1 = cross(n, a), l1 = Math.hypot(...e1); e1.forEach((x, i) => e1[i] = x / l1);
+    const e2 = cross(n, e1);
+    const tries = [p];
+    for (const r of [3, 6, 10, 16, 25, 40]) for (let k = 0; k < 8; k++) {
+      const c = Math.cos(k * Math.PI / 4) * r, d = Math.sin(k * Math.PI / 4) * r;
+      tries.push([0, 1, 2].map(i => p[i] + e1[i] * c + e2[i] * d));
+    }
+    for (const q of tries) {
+      try { const f = faceJob(q); if (dot(f.normal, n) > 0.999) return q; } catch {}
+    }
+  }
+  try {
+    const sk = exec('sketch.inspect', { sketch: `${feature} sketch` });
+    const pts = (sk.curves || []).filter(c => c.link && c.start_at).flatMap(c => [c.start_at, c.end_at]);
+    if (pts.length) {
+      const u0 = Math.min(...pts.map(p => p[0])), v0 = Math.min(...pts.map(p => p[1]));
+      const { origin: o, x_dir: X, y_dir: Y } = sk.plane;
+      return [0, 1, 2].map(i => o[i] + X[i] * (u0 + 0.5) + Y[i] * (v0 + 0.5));
+    }
+  } catch {}
+  throw new Error(`can't find the face ${feature} is on; change its values by typing instead`);
+}
+
+// Change a placed feature. Same kind (cut stays a cut, add stays an add): just new values.
+// A different kind: the old one is replaced. Either way it is one undo step.
+function edit(job) {
+  const t = job.feature, v = job.values || {}, start = undoCount();
+  const has = n => userParams().some(p => p.name === `${t}_${n}`);
+  try {
+    const wasCut = has('depth') || (!has('height') && !t.startsWith('hole')), isHole = t.startsWith('hole');
+    const thru = v.through === 'yes', dist = num(v.distance);
+    const nowCut = isHole || thru || dist < 0;
+    // moved to another face, or changed between cut and add: replace it
+    const sameKind = !job.newFace && (isHole ? has('depth') === (!thru && num(v.depth) > 0) : wasCut === nowCut && has('depth') === (nowCut && !thru));
+    if (sameKind) {
+      const changes = [['x', v.x], ['y', v.y], ['length', v.length], ['width', v.width], ['d', v.diameter],
+                       ['depth', isHole ? v.depth : Math.abs(dist)], ['height', Math.abs(dist)]];
+      for (const [k, val] of changes) {
+        if (val === undefined || !has(k)) continue;
+        const cur = userParams().find(p => p.name === `${t}_${k}`);
+        if (cur.expression === mm(val)) continue;
+        try { exec('parameters.change', { name: `${t}_${k}`, expression: mm(val) }); }
+        catch (e) { throw new Error(`${k} = ${val}: ${clean(e)}`); }
+      }
+    } else {
+      const names = new Set((inspect().timeline || []).map(f => f.name));
+      exec('timeline.delete', { features: [t, `${t} sketch`].filter(n => names.has(n)) });
+      for (const p of userParams()) if (p.name.startsWith(t + '_')) { try { exec('parameters.delete', { name: p.name }); } catch {} }
+      addFeature(job.tool, job.picks || [], v);
+    }
+    const info = inspect(), bad = problems(info);
+    if (bad.length) throw new Error(bad[0]);
+    if (!(info.bodies || []).length) throw new Error('no solid left');
+  } catch (e) { rollBack(start); throw new Error(`edit ${t}: ${clean(e)}`); }
+  if (undoCount() !== start) done();
   return t;
 }
 
@@ -367,9 +437,14 @@ function pump() {
     else if (job.type === 'new') { fresh(null, job.name); changed = true; extra.opened = true; }
     else if (job.type === 'set') { set(job.name, job.expression); changed = true; }
     else if (job.type === 'tool') { extra.added = tool(job); changed = true; }
+    else if (job.type === 'edit') { extra.edited = edit(job); changed = true; }
+    else if (job.type === 'facefor') {
+      try { const point = faceOf(job.feature); postMessage({ type: 'face', id: job.id, point, feature: job.feature, ...faceJob(point) }); }
+      catch (e) { postMessage({ type: 'face', id: job.id, feature: job.feature, error: clean(e) }); }
+    }
     else if (job.type === 'delete' || job.type === 'suppress') { featureOp(job.type, job.feature); changed = true; }
     else if (job.type === 'undo' || job.type === 'redo') { undoRedo(job.type); changed = true; }
-    else if (job.type === 'save') postMessage({ type: 'saved', id: job.id, name: designName, text: core.design_json() });
+    else if (job.type === 'save') postMessage({ type: 'saved', id: job.id, auto: !!job.auto, name: designName, text: core.design_json() });
     else if (job.type === 'face') {
       try { postMessage({ type: 'face', id: job.id, point: job.point, ...faceJob(job.point) }); }
       catch (e) { postMessage({ type: 'face', id: job.id, point: job.point, error: clean(e) }); }
@@ -379,7 +454,7 @@ function pump() {
     postMessage({ type: 'error', id: job.id, job: job.type, message: clean(e) });
   }
   // Mesh only when nothing else that changes the part is waiting, so fast typing doesn't pile up.
-  const more = queue.some(j => !['save', 'stl', 'face'].includes(j.type));
+  const more = queue.some(j => !['save', 'stl', 'face', 'facefor'].includes(j.type));
   if (changed && !more) {
     try { model(job.id, performance.now() - t0, extra); }
     catch (e) { postMessage({ type: 'error', id: job.id, message: 'mesh: ' + clean(e) }); }

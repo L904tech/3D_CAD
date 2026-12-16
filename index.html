@@ -137,8 +137,9 @@ const state = {
   fields: [],       // [{key, label, value}] of that tool
   picks: [],        // [{kind:'face'|'edge', point:[x,y,z] mm, normal?}]
   face: null,       // the face a Rectangle, Circle or Hole sits on: {point, origin, x_dir, y_dir, normal, outline, bounds}
-  confirmNew: 0,
-  zoom: 1,          // how much bigger than life the part is shown (sizes stay true)    // when New design was pressed once (it needs a second press)
+  confirmNew: 0,    // when New design was pressed once (it needs a second press)
+  zoom: 1,          // how much bigger than life the part is shown (sizes stay true)
+  editing: null,    // the placed feature being edited (Timeline → Edit)
   snap: 1,          // grid snap in mm: 1, 0.5 or 0 (off)
   feature: null,    // timeline feature opened on the keypad
   selected: 0,      // row chosen on the keypad
@@ -282,23 +283,33 @@ worker.onmessage = ({ data }) => {
     Object.assign(state, { name: data.name, params: data.params, all: data.all, bodies: data.bodies, timeline: data.timeline,
                            undo: data.undo, redo: data.redo, busy: false, error: false });
     if (data.opened) { state.selected = 0; state.scroll = 0; state.entry = ''; state.feature = null; cancelTool(true); }
-    if (data.added) { cancelTool(true); }
+    if (data.added || data.edited) { cancelTool(true); }
+    autosave();
     if (state.feature && !state.timeline.some(t => t.name === state.feature)) state.feature = null;
     const tris = showMeshes(data.meshes, data.opened);
     if (data.opened && !renderer.xr.isPresenting) resetPart();
     state.message = data.problems.length ? 'Warning: ' + data.problems[0]
       : data.added ? `Added ${data.added} in ${(data.rebuild + data.mesh).toFixed(0)} ms`
+      : data.edited ? `Updated ${data.edited} in ${(data.rebuild + data.mesh).toFixed(0)} ms`
+      : data.opened && restoring ? 'Carried on from where you left off'
       : data.bodies.length ? `Rebuilt in ${(data.rebuild + data.mesh).toFixed(0)} ms` : 'Empty part: choose Box or Cylinder to start';
     log(`${data.name}: rebuild ${data.rebuild.toFixed(0)} ms · mesh ${data.mesh.toFixed(0)} ms · ${tris} triangles`);
     window.__models = (window.__models || 0) + 1;
+    if (data.opened) restoring = false;
     refresh();
   } else if (data.type === 'saved') {
-    download(new Blob([data.text], { type: 'application/json' }), `${safe(data.name)}.json`);
-    log('Saved design ' + safe(data.name) + '.json');
+    keep(data.name, data.text);
+    if (!data.auto) {
+      download(new Blob([data.text], { type: 'application/json' }), `${safe(data.name)}.json`);
+      state.error = false; state.message = `Saved ${safe(data.name)}.json to Downloads`; refresh();
+      log('Saved design ' + safe(data.name) + '.json');
+    }
   } else if (data.type === 'face') {
     if (!state.tool || TOOLS[state.tool].pick !== 'place') return;
     if (data.error) return fail(data.error);
+    if (data.feature && data.feature !== state.editing) return;
     state.face = data;
+    if (data.feature) { state.error = false; state.message = `Editing ${data.feature}: drag or nudge it, change sizes, then Update`; refresh(); return; }
     // put the shape where you pointed, measured from the face's left and bottom edges
     const [u0, , v0] = data.bounds;
     const st = state.snap, sn = v => st ? Math.round(v / st) * st : v;
@@ -328,6 +339,33 @@ async function openExample(id) {
   const res = await fetch(`examples/${id}.json`);
   openText(await res.text(), id);
 }
+// ---- editing a placed feature (rectangle, circle or hole) on its face
+const KIND = { pocket: 'rect', block: 'rect', cut: 'circle', boss: 'circle', hole: 'hole' };
+function editable(name) { const m = /^([a-z]+)\d+$/.exec(name || ''); return !!(m && KIND[m[1]] && state.params.some(p => p.name === `${name}_x`)); }
+function startEdit(name) {
+  const tool = KIND[/^([a-z]+)/.exec(name)[1]];
+  const val = k => { const p = state.params.find(q => q.name === `${name}_${k}`); return p ? fmt(p.value) : null; };
+  startTool(tool);
+  state.editing = name;
+  const set = (k, v) => { const f = field(k); if (f && v !== null && v !== undefined) f.value = String(v); };
+  set('x', val('x')); set('y', val('y')); set('length', val('length')); set('width', val('width')); set('diameter', val('d'));
+  if (tool === 'hole') { set('through', val('depth') ? 'no' : 'yes'); set('depth', val('depth')); }
+  else if (val('height')) { set('distance', val('height')); set('through', 'no'); }
+  else if (val('depth')) { set('distance', '-' + val('depth')); set('through', 'no'); }
+  else set('through', 'yes');
+  state.message = `Editing ${name}: finding its face…`;
+  refresh();
+  send({ type: 'facefor', feature: name });
+}
+window.__startEdit = startEdit;
+
+// ---- saving: a download you can keep, plus a copy in this browser after every change
+const AUTOSAVE = 'cad3d.autosave';
+let autosaveTimer = 0;
+function saveDesign() { if (state.name) { send({ type: 'save' }); } }
+function autosave() { clearTimeout(autosaveTimer); autosaveTimer = setTimeout(() => send({ type: 'save', auto: true }), 400); }
+function keep(name, text) { try { localStorage.setItem(AUTOSAVE, JSON.stringify({ name, text, time: Date.now() })); } catch {} }
+
 function newPart() { busy('New part'); send({ type: 'new', name: 'New part' }); }
 function setParam(name, typed) {
   const p = state.all.find(q => q.name === name);
@@ -364,7 +402,7 @@ function startTool(id) {
   refresh();
 }
 function cancelTool(quiet) {
-  state.tool = null; state.picks = []; state.fields = []; state.entry = ''; state.face = null; dragging = false;
+  state.tool = null; state.picks = []; state.fields = []; state.entry = ''; state.face = null; dragging = false; state.editing = null;
   if (state.tab === 'tools') { state.selected = 0; state.scroll = 0; }
   hover.visible = false; drawPicks();
   if (!quiet) { state.message = ''; refresh(); }
@@ -378,7 +416,8 @@ function applyTool() {
   lastValues[id] = values;
   busy(`Adding ${t.name.toLowerCase()}`);
   const picks = t.pick === 'place' ? [{ kind: 'face', point: state.face.point }] : state.picks.map(p => ({ kind: p.kind, point: p.point }));
-  send({ type: 'tool', tool: id, picks, values });
+  if (state.editing) { busy(`Updating ${state.editing}`); send({ type: 'edit', feature: state.editing, tool: id, picks, values, newFace: !state.face.feature }); }
+  else send({ type: 'tool', tool: id, picks, values });
 }
 window.__tool = { startTool, applyTool, cancelTool, addPick: p => addPick(p) };
 function setField(i, v) { const f = state.fields[i]; if (f) { f.value = String(v).trim(); refresh(); } }
@@ -682,10 +721,12 @@ function refresh() {
   for (const b of tl.children) { b.className = state.tool === b.dataset.tool ? 'on' : 'alt'; b.disabled = !state.ready; }
   $('snap').textContent = `Snap: ${state.snap ? state.snap + ' mm' : 'off'}`;
   $('toolform').style.display = state.tool ? 'block' : 'none';
+  $('toolok').textContent = state.editing ? 'Update' : 'Add';
+  $('toolclear').textContent = state.editing ? 'Other face' : 'Clear pick';
   $('nudge').style.display = state.face && TOOLS[state.tool]?.pick === 'place' ? 'flex' : 'none';
   if (state.tool) {
     const t = TOOLS[state.tool];
-    $('toolname').textContent = t.name;
+    $('toolname').textContent = state.editing ? `Editing ${state.editing}` : t.name;
     $('toolhint').textContent = t.pick === 'place' ? (state.face ? 'Drag the outline on the face, or type From left / From bottom.' : 'Click a flat face of the part.') : t.hint + (state.picks.length ? ` (${state.picks.length} picked)` : '');
     const tbl = $('toolfields');
     if (tbl.dataset.tool !== state.tool) {
@@ -715,6 +756,8 @@ function refresh() {
     const d = document.createElement('div'); d.className = 'feat' + (f.error ? ' err' : '') + (f.suppressed ? ' sup' : '') + (state.feature === f.name ? ' sel' : '');
     d.innerHTML = `<span class="n"></span>`; d.firstChild.textContent = f.name + (f.error ? ' ⚠' : ''); d.title = f.error || f.warning || f.type;
     d.onclick = () => { state.feature = state.feature === f.name ? null : f.name; refresh(); };
+    if (editable(f.name)) { const ed = document.createElement('button'); ed.textContent = 'Edit'; ed.title = 'Move or resize it on its face';
+      ed.onclick = e => { e.stopPropagation(); startEdit(f.name); }; d.appendChild(ed); }
     const sup = document.createElement('button'); sup.className = 'alt'; sup.textContent = f.suppressed ? 'On' : 'Off'; sup.title = f.suppressed ? 'Turn this feature back on' : 'Switch this feature off (suppress)';
     sup.onclick = e => { e.stopPropagation(); featureOp('suppress', f.name); };
     const del = document.createElement('button'); del.className = 'alt'; del.textContent = '✕'; del.title = 'Delete';
@@ -797,7 +840,7 @@ function layout() {
   }));
   const ny = ky + 4 * (kh + g) + 6, bw = (PW - 40 - 3 * g) / 4;
   // nudge the shape on its face, one grid step a press
-  [['n:-1:0', '◀  X −'], ['n:1:0', 'X +  ▶'], ['n:0:-1', '▼  Y −'], ['n:0:1', 'Y +  ▲']].forEach(([k, t], i) => keys.push([k, t, 20 + i * (bw + g), ny, bw, 64]));
+  for (let i = 0; i < 4; i++) keys.push([`m${i}`, '', 20 + i * (bw + g), ny, bw, 64]);
   const by = ny + 64 + g + 2;
   for (let i = 0; i < 4; i++) keys.push([`b${i}`, '', 20 + i * (bw + g), by, bw, 70]);
   return keys;
@@ -827,9 +870,15 @@ function listRows() {
 }
 function bottomButtons() {
   const m = padMode();
-  if (m === 'toolform') return [['cancel', 'Cancel'], ['clearpicks', 'Clear pick'], ['place', 'Bring here'], ['apply', 'Add']];
-  if (m === 'feature') { const f = state.timeline.find(t => t.name === state.feature); return [['back', '◀ Back'], ['suppress', f && f.suppressed ? 'Turn on' : 'Turn off'], ['delete', 'Delete'], ['place', 'Bring here']]; }
+  if (m === 'toolform') return [['cancel', 'Cancel'], ['clearpicks', state.editing ? 'Other face' : 'Clear pick'], ['place', 'Bring here'], ['apply', state.editing ? 'Update' : 'Add']];
+  if (m === 'feature') { const f = state.timeline.find(t => t.name === state.feature); return [['back', '◀ Back'], ['edit', 'Edit'], ['suppress', f && f.suppressed ? 'Turn on' : 'Turn off'], ['delete', 'Delete']]; }
   return [['undo', 'Undo'], ['redo', 'Redo'], ['place', 'Bring here'], ['stl', 'STL']];
+}
+// the row above the bottom buttons: nudges while a shape is on a face, otherwise saving and view
+function middleRow() {
+  if (state.face && TOOLS[state.tool]?.pick === 'place')
+    return [['nudge:-1:0', '◀  X −'], ['nudge:1:0', 'X +  ▶'], ['nudge:0:-1', '▼  Y −'], ['nudge:0:1', 'Y +  ▲']];
+  return [['save', 'Save design'], ['zoom1', 'Zoom ×1'], ['place', 'Bring here'], ['stl', 'STL']];
 }
 function gridItems() {
   return [...TOOL_IDS.map(id => ({ id: 'tool:' + id, label: TOOLS[id].name })), { id: 'snap', label: `Snap ${state.snap ? state.snap + ' mm' : 'off'}` }, { id: 'newpart', label: performance.now() - state.confirmNew < 4000 ? 'Sure? Press again' : 'New design' }];
@@ -890,8 +939,11 @@ function drawPad() {
       if (m === 'toolgrid') continue;
       dim = id === 'up' ? state.scroll === 0 : state.scroll + ROWS >= list.length;
     }
-    if (/^b\d$/.test(id)) {
-      const [k, label] = bottom[Number(id[1])]; t = label;
+    if (/^[bm]\d$/.test(id)) {
+      const [k, label] = (id[0] === 'm' ? middleRow() : bottom)[Number(id[1])]; t = label;
+      if (k === 'edit') dim = !editable(state.feature);
+      if (k === 'save') dim = !state.name;
+      if (k === 'zoom1') dim = state.zoom === 1;
       if (k === 'undo') dim = !state.undo;
       if (k === 'redo') dim = !state.redo;
       if (k === 'stl') dim = !state.bodies.length;
@@ -904,7 +956,6 @@ function drawPad() {
       continue;
     }
     if (m === 'toolgrid' || m === 'features') if (/^(\d|\.|del|clr|neg|enter)$/.test(id)) dim = true;
-    if (id.startsWith('n:') && !(state.face && TOOLS[state.tool]?.pick === 'place')) dim = true;
     const pressed = id === pressedKey && performance.now() < pressedUntil;
     c.fillStyle = pressed ? '#6ea0ff' : id === hoverKey && !dim ? '#4b5b75' : id === 'enter' && !dim ? '#3d7be0' : '#343a44';
     roundRect(c, x, y, w, h, 14); c.fill();
@@ -941,10 +992,13 @@ function press(id) {
     if (r && state.entry && state.entry !== '-') { const v = state.entry; state.entry = ''; r.set(v); if (state.selected >= state.scroll + ROWS) state.scroll = state.selected - ROWS + 1; }
     else if (m === 'toolform' && !state.entry) applyTool();   // Enter with nothing typed adds the feature
   }
-  else if (id.startsWith('n:')) { const [, dx, dy] = id.split(':').map(Number); nudge(dx, dy); }
-  else if (/^b\d$/.test(id)) {
-    const k = bottomButtons()[Number(id[1])][0];
-    if (k === 'undo') undo();
+  else if (/^[bm]\d$/.test(id)) {
+    const k = (id[0] === 'm' ? middleRow() : bottomButtons())[Number(id[1])][0];
+    if (k.startsWith('nudge:')) { const [, dx, dy] = k.split(':').map(Number); nudge(dx, dy); }
+    else if (k === 'save') saveDesign();
+    else if (k === 'zoom1') setZoom(1);
+    else if (k === 'edit') { if (editable(state.feature)) startEdit(state.feature); }
+    else if (k === 'undo') undo();
     else if (k === 'redo') redo();
     else if (k === 'place') resetPart();
     else if (k === 'stl') downloadStl();
@@ -1171,8 +1225,12 @@ resetPart();
 refresh();
 const q = new URLSearchParams(location.search);
 const start = q.get('example');
+let restoring = false;
+let saved = null; try { saved = JSON.parse(localStorage.getItem(AUTOSAVE) || 'null'); } catch {}
 if (q.has('new')) newPart();
-else openExample(start && /^[\w-]+$/.test(start) ? start : 'open-box');
+else if (start) openExample(/^[\w-]+$/.test(start) ? start : 'open-box');
+else if (saved && saved.text) { restoring = true; openText(saved.text, saved.name || 'design'); }
+else openExample('open-box');
 </script>
 </body>
 </html>
