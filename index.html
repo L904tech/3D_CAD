@@ -137,7 +137,8 @@ const state = {
   fields: [],       // [{key, label, value}] of that tool
   picks: [],        // [{kind:'face'|'edge', point:[x,y,z] mm, normal?}]
   face: null,       // the face a Rectangle, Circle or Hole sits on: {point, origin, x_dir, y_dir, normal, outline, bounds}
-  confirmNew: 0,    // when New design was pressed once (it needs a second press)
+  confirmNew: 0,
+  zoom: 1,          // how much bigger than life the part is shown (sizes stay true)    // when New design was pressed once (it needs a second press)
   snap: 1,          // grid snap in mm: 1, 0.5 or 0 (off)
   feature: null,    // timeline feature opened on the keypad
   selected: 0,      // row chosen on the keypad
@@ -195,7 +196,7 @@ function drawLabel() {
   c.clearRect(0, 0, w, h); c.fillStyle = 'rgba(20,22,26,0.85)'; roundRect(c, 0, 0, w, h, 30); c.fill();
   const box = sizeOf();
   c.fillStyle = state.error ? '#ff8a80' : '#fff'; c.font = 'bold 60px system-ui';
-  c.fillText(clip(c, state.error ? 'Kept last good part' : box ? `${fmt(box[0])} × ${fmt(box[1])} × ${fmt(box[2])} mm` : state.name || 'Loading…', w - 60), 30, 80);
+  c.fillText(clip(c, state.error ? 'Kept last good part' : box ? `${fmt(box[0])} × ${fmt(box[1])} × ${fmt(box[2])} mm${state.zoom !== 1 ? `  (zoom ×${fmt(state.zoom)})` : ''}` : state.name || 'Loading…', w - 60), 30, 80);
   c.fillStyle = state.error ? '#ffb3ab' : '#9fc4ff'; c.font = '44px system-ui';
   c.fillText(clip(c, state.busy ? 'Building…' : state.message || state.name, w - 60), 30, 155);
   label.tex.needsUpdate = true;
@@ -783,6 +784,7 @@ function layout() {
   const keys = [];
   const tw = (PW - 40 - 16) / 3;
   [['tab:params', 'Sizes'], ['tab:tools', 'Tools'], ['tab:timeline', 'Timeline']].forEach(([k, t], i) => keys.push([k, t, 20 + i * (tw + 8), 14, tw, 64]));
+  keys.push(['zoom:-', '−', 574, 90, 84, 84], ['zoom:+', '+', 664, 90, 84, 84]);
   const top = 186, rh = 66;
   for (let i = 0; i < ROWS; i++) keys.push([`r${i}`, '', 20, top + i * rh, 640, rh - 8]);
   for (let i = 0; i < ROWS * 2; i++) keys.push([`g${i}`, '', 20 + (i % 2) * 368, top + Math.floor(i / 2) * rh, 360, rh - 8]);
@@ -842,9 +844,9 @@ function drawPad() {
   c.fillStyle = '#9fc4ff'; c.font = 'bold 38px system-ui';
   const tt = TOOLS[state.tool];
   const head = m === 'toolform' ? (tt.pick === 'place' ? `${tt.name}: ${state.face ? 'drag it into place' : 'point at a flat face'}` : tt.pick === 'none' ? tt.name : `${tt.name}: ${state.picks.length} picked`) : m === 'feature' ? state.feature : state.name || (state.ready ? 'No design open' : `Loading engine ${state.loadPct}%`);
-  c.fillText(clip(c, head, PW - 40), 24, 122);
+  c.fillText(clip(c, head, 540), 24, 122);
   c.font = '30px system-ui'; c.fillStyle = state.error ? '#ff8a80' : '#b8c4d0';
-  c.fillText(clip(c, state.busy ? 'Building…' : state.message, PW - 40), 24, 166);
+  c.fillText(clip(c, state.busy ? 'Building…' : state.message, 540), 24, 166);
   // typed entry
   const rows = editRows();
   const r = rows[state.selected];
@@ -855,6 +857,12 @@ function drawPad() {
   const list = listRows(), grid = gridItems(), bottom = bottomButtons();
   for (const [id, text, x, y, w, h] of KEYS) {
     let t = text, dim = false;
+    if (id.startsWith('zoom:')) {
+      c.fillStyle = id === hoverKey ? '#4b5b75' : '#343a44'; roundRect(c, x, y, w, h, 14); c.fill();
+      c.fillStyle = '#fff'; c.textAlign = 'center'; c.font = 'bold 48px system-ui'; c.fillText(t, x + w / 2, y + 50);
+      c.font = '20px system-ui'; c.fillStyle = '#b8c4d0'; c.fillText('zoom', x + w / 2, y + 76); c.textAlign = 'left';
+      continue;
+    }
     if (id.startsWith('tab:')) {
       const on = state.tab === id.slice(4);
       c.fillStyle = on ? '#3d7be0' : id === hoverKey ? '#4b5b75' : '#2a2e35'; roundRect(c, x, y, w, h, 14); c.fill();
@@ -910,7 +918,8 @@ function press(id) {
   pressedKey = id; pressedUntil = performance.now() + 150;
   const m = padMode();
   const rows = editRows(), list = listRows();
-  if (id.startsWith('tab:')) { state.tab = id.slice(4); state.selected = 0; state.scroll = 0; state.entry = ''; }
+  if (id.startsWith('zoom:')) zoomStep(id.endsWith('+') ? 1 : -1);
+  else if (id.startsWith('tab:')) { state.tab = id.slice(4); state.selected = 0; state.scroll = 0; state.entry = ''; }
   else if (/^r\d$/.test(id)) {
     const i = state.scroll + Number(id[1]); const q = list[i];
     if (q && q.open) q.open(); else if (q && q.toggle) q.toggle(); else if (q) { state.selected = i; state.entry = ''; }
@@ -983,14 +992,27 @@ addXRButton('Enter VR', 'immersive-vr', { optionalFeatures: ['local-floor', 'han
 addXRButton('Passthrough (AR)', 'immersive-ar', { optionalFeatures: ['local-floor', 'hand-tracking'] });
 
 let placeOnNextFrame = false;
+// Zoom: scales the part and its grid together. Picks, drags and sizes are unaffected (all in mm).
+const ZOOMS = [0.5, 1, 1.5, 2, 3, 4, 6, 8, 12, 16];
+function setZoom(z, quiet) {
+  z = Math.min(16, Math.max(0.5, z));
+  state.zoom = Math.round(z * 10) / 10;
+  holder.scale.setScalar(z);
+  if (!quiet) { state.message = `Zoom ×${fmt(state.zoom)}`; refresh(); }
+}
+function zoomStep(dir) {
+  const next = dir > 0 ? ZOOMS.find(v => v > state.zoom + 1e-6) ?? 16 : [...ZOOMS].reverse().find(v => v < state.zoom - 1e-6) ?? 0.5;
+  setZoom(next);
+}
+window.__zoom = { setZoom, zoomStep };
 // Put the part about 40 cm in front of you, a little below eye level, facing you.
 function resetPart() {
   if (!renderer.xr.isPresenting) {
     scene.attach(holder);
     holder.position.set(0, 1.3, 0); holder.quaternion.identity();
-    const s = sizeOf(); const r = Math.max(0.08, (s ? Math.max(...s) : 60) / 1000 * 2.2);
+    const s = sizeOf(); const r = Math.max(0.08, (s ? Math.max(...s) : 60) / 1000 * 2.2) * state.zoom;
     camera.position.set(r * 0.6, 1.3 + r * 0.55, r);
-    controls.target.set(0, 1.3 + (s ? s[2] / 2000 : 0.015), 0); controls.update();
+    controls.target.set(0, 1.3 + (s ? s[2] / 2000 : 0.015) * state.zoom, 0); controls.update();
     return;
   }
   const head = renderer.xr.getCamera();
@@ -1026,8 +1048,20 @@ for (let i = 0; i < 2; i++) {
     else addPick(hand.pick);
   });
   ctl.addEventListener('selectend', () => { hand.dragging = false; hand.smooth = null; });
-  ctl.addEventListener('squeezestart', () => { hand.holding = true; ctl.attach(holder); });
-  ctl.addEventListener('squeezeend', () => { if (hand.holding) { hand.holding = false; scene.attach(holder); } });
+  ctl.addEventListener('squeezestart', () => {
+    hand.holding = true;
+    const other = hands.find(o => o !== hand && o.holding);
+    // both grips held: pull hands apart to zoom in, together to zoom out
+    if (other) { pinch = { d0: hand.ctl.position.distanceTo(other.ctl.position), z0: state.zoom }; }
+    else ctl.attach(holder);
+  });
+  ctl.addEventListener('squeezeend', () => {
+    if (!hand.holding) return;
+    hand.holding = false;
+    if (pinch) { pinch = null; refresh(); }
+    const other = hands.find(o => o !== hand && o.holding);
+    if (other) other.ctl.attach(holder); else scene.attach(holder);
+  });
 }
 function mountPad(hand) {
   hand.grip.add(pad.mesh);
@@ -1039,9 +1073,18 @@ function mountPad(hand) {
 }
 
 const _m = new THREE.Matrix4(), _ray = new THREE.Ray();
-let stickAt = 0, nudgeAt = 0;
+let stickAt = 0, nudgeAt = 0, pinch = null;
 function updateHands(dt) {
   let hoverK = null, hoverPick = null;
+  if (pinch) {
+    const [a, b] = hands.filter(h => h.holding);
+    if (a && b && pinch.d0 > 0.01) {
+      const z = pinch.z0 * a.ctl.position.distanceTo(b.ctl.position) / pinch.d0;
+      // scale about the holder's own centre (it's parented to one hand)
+      const before = state.zoom; setZoom(z, true);
+      if (Math.abs(before - state.zoom) > 0.05) { state.message = `Zoom ×${fmt(state.zoom)}`; drawLabel(); }
+    }
+  }
   for (const h of hands) {
     h.target = null; h.pick = null; h.dot.visible = false; h.ray.scale.z = 0.3;
     if (!h.handedness) continue;

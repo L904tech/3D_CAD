@@ -66,6 +66,9 @@ A drag on the shape's face moves the shape; a drag anywhere else turns the view.
   you'd pick, and the trigger picks it. For Rectangle, Circle and Hole, hold the trigger on the face
   to drag the shape about. Type each size and press **Enter** (it moves on
   to the next size); Enter with nothing typed, or **Add**, builds it.
+- **Zoom:** the **− / +** buttons at the top right of the keypad (×0.5 up to ×16), or hold both
+  grips and pull your hands apart (bigger) or together (smaller). Sizes and the label stay in real mm;
+  the label shows the zoom. On a PC, use the mouse wheel.
 - **Grip** (either hand): grab the part. **Right thumbstick:** turn it. **Bring here** puts it back
   in front of you.
 
