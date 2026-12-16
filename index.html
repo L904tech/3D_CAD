@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>3D_CAD – Phase 2b</title>
+<title>3D_CAD – Phase 3</title>
 <style>
   html, body { margin: 0; height: 100%; background: #1b1e23; color: #e8e8e8; font: 15px system-ui, sans-serif; overflow: hidden; }
   #panel { position: absolute; top: 10px; left: 10px; background: rgba(20,22,26,.92); padding: 12px 14px; border-radius: 8px; width: 340px; z-index: 2; max-height: calc(100% - 100px); overflow: auto; }
@@ -41,6 +41,15 @@
   #xrbuttons { position: absolute; bottom: 20px; width: 100%; display: flex; justify-content: center; gap: 12px; z-index: 2; }
   #xrbuttons button { font-size: 16px; padding: 10px 16px; }
   #drop { position: absolute; inset: 0; border: 4px dashed #3d7be0; display: none; z-index: 3; pointer-events: none; }
+  #name { width: 200px; background: #2a2e35; color: #9fc4ff; border: 1px solid #444; border-radius: 4px; padding: 4px 6px; font-size: 15px; }
+  #designs div.d { display: flex; align-items: center; gap: 6px; padding: 3px 4px; border-radius: 4px; }
+  #designs div.d:hover { background: #262a31; }
+  #designs div.d span.n { flex: 1; }
+  #designs div.d span.t { color: #8894a3; font-size: 12px; }
+  #designs button, #checks button { padding: 2px 7px; font-size: 12px; }
+  #printer input.expr { width: 70px; }
+  #checks div { font-size: 13px; padding: 2px 0; }
+  #checks .ok { color: #7fd6a4; } #checks .warn { color: #e0c070; }
 </style>
 <script type="importmap">
 { "imports": {
@@ -53,6 +62,7 @@
 <div id="panel">
   <h1>3D_CAD</h1>
   <div id="design">Loading engine…</div>
+  <div class="row"><input id="name" title="The design's name: it's saved and downloaded under this name" placeholder="Design name"></div>
   <div class="row">
     <button id="new">New design</button>
     <button id="open" class="alt">Open…</button>
@@ -65,8 +75,25 @@
     <button id="undo" class="alt" disabled>Undo</button>
     <button id="redo" class="alt" disabled>Redo</button>
     <button id="reset" class="alt">Reset view</button>
-    <button id="save" disabled>Save design</button>
+    <button id="save" disabled title="Keep it in this browser, under My designs">Save design</button>
+    <button id="download" class="alt" disabled title="Download the SolidCraft design file (.json)">Download .json</button>
+  </div>
+
+  <h2>My designs (kept in this browser)</h2>
+  <div id="designs"></div>
+  <div class="row"><select id="templates"><option value="">New from a template…</option></select></div>
+
+  <h2>Print</h2>
+  <table id="printer"></table>
+  <div class="row">
+    <button id="check" class="alt" disabled>Check for printing</button>
+    <button id="layflat" class="alt" disabled title="Click the face that should sit on the bed">Lay flat…</button>
+  </div>
+  <div id="checks"></div>
+  <div class="row">
     <button id="stl" disabled>STL</button>
+    <button id="mf3" disabled title="3MF: the newer format most slicers prefer">3MF</button>
+    <button id="snapshot" class="alt" disabled title="Download a clean picture of the part with its size">Snapshot</button>
   </div>
 
   <h2>Add a feature</h2>
@@ -88,7 +115,8 @@
 
   <div id="help">Rectangle, Circle and Hole: click a flat face, drag the outline into place (it snaps to the grid on the face) or type From left / From bottom, choose + to pull out or − to push in, then <b>Add</b>.
     Every size becomes a named parameter you can change later. In the headset: wrist keypad on your left hand,
-    point the right controller and pull the trigger to press keys or pick the part; grip to grab it, right stick to turn it.</div>
+    point the right controller and pull the trigger to press keys or pick the part; grip to grab it, right stick to turn it.
+    With no tool chosen, click (or point and pull the trigger at) a hole, pocket or added shape to edit it.</div>
   <div id="log"></div>
 </div>
 <div id="xrbuttons"></div>
@@ -96,6 +124,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TEMPLATES } from './templates.js';
 
 const $ = id => document.getElementById(id);
 const lines = [];
@@ -145,7 +174,16 @@ const state = {
   selected: 0,      // row chosen on the keypad
   entry: '',        // what's been typed on the keypad
   scroll: 0,        // first row shown on the keypad
+  printer: { bedX: 220, bedY: 220, bedZ: 250, nozzle: 0.4 },   // set once on the Print page, kept in the browser
+  checks: [],       // print check results [{label, value, ok}]
+  flat: null,       // the face the part prints lying on: {point, normal} (normal points down on the bed)
+  layPick: false,   // waiting for the face to lay flat on
+  files: [],        // My designs kept in this browser [{name, time, size}]
+  filesView: 'mine',  // Files page: mine | tpl
+  dirty: false,     // changed since it was last saved or opened
+  confirm: null,    // {what, until}: a press that needs a second press
 };
+try { Object.assign(state.printer, JSON.parse(localStorage.getItem('cad3d.printer') || '{}')); } catch {}
 window.__state = state;
 
 // ---------------- scene (metres; the model is in mm, scaled 1:1000 = true size) ----------------
@@ -282,7 +320,8 @@ worker.onmessage = ({ data }) => {
   } else if (data.type === 'model') {
     Object.assign(state, { name: data.name, params: data.params, all: data.all, bodies: data.bodies, timeline: data.timeline,
                            undo: data.undo, redo: data.redo, busy: false, error: false });
-    if (data.opened) { state.selected = 0; state.scroll = 0; state.entry = ''; state.feature = null; cancelTool(true); }
+    if (data.opened) { state.selected = 0; state.scroll = 0; state.entry = ''; state.feature = null; cancelTool(true); state.flat = null; state.checks = []; }
+    state.dirty = !data.opened && !data.renamed ? true : data.opened ? false : state.dirty;
     if (data.added || data.edited) { cancelTool(true); }
     autosave();
     if (state.feature && !state.timeline.some(t => t.name === state.feature)) state.feature = null;
@@ -296,14 +335,36 @@ worker.onmessage = ({ data }) => {
     log(`${data.name}: rebuild ${data.rebuild.toFixed(0)} ms · mesh ${data.mesh.toFixed(0)} ms · ${tris} triangles`);
     window.__models = (window.__models || 0) + 1;
     if (data.opened) restoring = false;
+    if (data.opened || data.renamed) $('name').value = data.name;
     refresh();
   } else if (data.type === 'saved') {
     keep(data.name, data.text);
-    if (!data.auto) {
-      download(new Blob([data.text], { type: 'application/json' }), `${safe(data.name)}.json`);
-      state.error = false; state.message = `Saved ${safe(data.name)}.json to Downloads`; refresh();
-      log('Saved design ' + safe(data.name) + '.json');
+    if (data.store) {
+      const s = sizeOf();
+      putDesign({ name: data.name, text: data.text, time: Date.now(), size: s ? s.map(fmt).join(' × ') : '' })
+        .then(() => { state.dirty = false; state.error = false; state.message = `Saved "${data.name}" in My designs`; log(state.message); return listDesigns(); })
+        .catch(e => fail('Could not keep it in the browser: ' + e));
     }
+    if (data.download) {
+      download(new Blob([data.text], { type: 'application/json' }), `${safe(data.name)}.json`);
+      state.error = false; state.message = `Downloaded ${safe(data.name)}.json`; refresh();
+      log('Downloaded design ' + safe(data.name) + '.json');
+    }
+  } else if (data.type === 'which') {
+    state.busy = false;
+    if (data.feature && editable(data.feature)) startEdit(data.feature);
+    else { state.error = false; state.message = data.feature ? `${data.feature}: change it on the Timeline page` : 'Nothing to edit there: point at a hole, pocket or added shape'; refresh(); }
+  } else if (data.type === 'check') {
+    state.checks = data.items; state.busy = false;
+    if (state.tab === 'print') state.scroll = Math.max(0, listRows().length - ROWS);   // show the results
+    const bad = data.items.filter(i => !i.ok).length;
+    state.error = false; state.message = bad ? `${bad} thing${bad > 1 ? 's' : ''} to look at before printing` : 'Ready to print: all checks passed';
+    refresh();
+  } else if (data.type === 'export') {
+    const ext = data.format === '3mf' ? '3mf' : 'stl';
+    download(new Blob([data.bytes], { type: ext === '3mf' ? 'model/3mf' : 'model/stl' }), `${safe(data.name)} ${data.size.map(fmt).join('x')}mm.${ext}`);
+    state.busy = false; state.error = false; state.message = `Downloaded ${ext.toUpperCase()}${state.flat ? ', lying on the chosen face' : ''}`; log(state.message); refresh();
+    window.__exportBytes = data.bytes.byteLength;
   } else if (data.type === 'face') {
     if (!state.tool || TOOLS[state.tool].pick !== 'place') return;
     if (data.error) return fail(data.error);
@@ -362,7 +423,78 @@ window.__startEdit = startEdit;
 // ---- saving: a download you can keep, plus a copy in this browser after every change
 const AUTOSAVE = 'cad3d.autosave';
 let autosaveTimer = 0;
-function saveDesign() { if (state.name) { send({ type: 'save' }); } }
+// Save keeps the design in this browser (My designs). A generic name gets a numbered one first.
+function saveDesign() {
+  if (!state.name) return;
+  if (/^(new part|design|untitled)$/i.test(state.name)) {
+    let n = 1; while (state.files.some(f => f.name === `Part ${n}`)) n++;
+    send({ type: 'rename', name: `Part ${n}` });
+  }
+  send({ type: 'save', store: true });
+}
+function downloadDesign() { if (state.name) send({ type: 'save', download: true }); }
+function rename(name) { name = String(name || '').trim(); if (name && name !== state.name) send({ type: 'rename', name }); }
+
+// ---- My designs: kept in the browser's IndexedDB (plenty of room, survives closing the browser)
+let dbp = null;
+function db() {
+  if (!dbp) dbp = new Promise((ok, no) => { const r = indexedDB.open('cad3d', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('designs', { keyPath: 'name' }); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+  return dbp;
+}
+const tx = (mode, fn) => db().then(d => new Promise((ok, no) => { const t = d.transaction('designs', mode); const r = fn(t.objectStore('designs')); t.oncomplete = () => ok(r && r.result); t.onerror = () => no(t.error); }));
+const putDesign = rec => tx('readwrite', st => st.put(rec));
+const getDesign = name => tx('readonly', st => st.get(name));
+const delDesign = name => tx('readwrite', st => st.delete(name));
+async function listDesigns() {
+  try {
+    const all = await tx('readonly', st => st.getAll());
+    state.files = (all || []).map(({ name, time, size }) => ({ name, time, size })).sort((a, b) => b.time - a.time);
+  } catch (e) { log('ERROR: My designs: ' + e); }
+  refresh();
+}
+const when = t => { const d = new Date(t); return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ' ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); };
+// a press that throws work away needs a second press within 4 s
+function confirmed(what, msg) {
+  if (state.confirm && state.confirm.what === what && performance.now() < state.confirm.until) { state.confirm = null; return true; }
+  state.confirm = { what, until: performance.now() + 4000 }; state.error = false; state.message = msg; refresh(); return false;
+}
+async function openDesign(name) {
+  if (state.dirty && !confirmed('open:' + name, 'This design has changes not saved in My designs. Press Open again to open anyway.')) return;
+  const rec = await getDesign(name).catch(() => null);
+  if (!rec) return fail(`Couldn't find "${name}"`);
+  openText(rec.text, rec.name);
+}
+async function deleteDesign(name) {
+  if (!confirmed('del:' + name, `Press Delete again to delete "${name}" from My designs`)) return;
+  await delDesign(name).catch(e => fail(String(e)));
+  state.message = `Deleted "${name}"`; state.selected = 0; listDesigns();
+}
+function openTemplate(id) {
+  if (state.dirty && !confirmed('tpl:' + id, 'This design has changes not saved in My designs. Press again to start the template anyway.')) return;
+  busy('Building ' + TEMPLATES.find(t => t.id === id).name); send({ type: 'template', template: id });
+}
+
+// ---- printing: checks, lay flat, STL / 3MF
+function savePrinter() { try { localStorage.setItem('cad3d.printer', JSON.stringify(state.printer)); } catch {} }
+const down = () => state.flat ? state.flat.normal : undefined;
+function checkPrint() {
+  if (!state.bodies.length) return;
+  const pr = state.printer; busy('Checking for printing');
+  send({ type: 'check', bed: [pr.bedX, pr.bedY, pr.bedZ], nozzle: pr.nozzle, down: down() });
+}
+function exportPart(format) { if (state.bodies.length) { busy(`Making the ${format.toUpperCase()}`); send({ type: 'export', format, down: down() }); } }
+function layFlat() {
+  if (state.flat || state.layPick) { state.flat = null; state.layPick = false; state.checks = []; state.message = 'Exports as it sits on the grid'; drawPicks(); refresh(); return; }
+  cancelTool(true); state.layPick = true; state.error = false;
+  state.message = 'Point at the face that should sit on the bed'; refresh();
+}
+function setFlat(p) {
+  state.layPick = false; state.flat = { point: p.point, normal: p.normal }; state.checks = [];
+  state.error = false; state.message = 'It will print lying on that face (STL, 3MF and checks)'; drawPicks(); refresh();
+}
+// ---- point to select: with no tool, a pick on the part opens the feature there for editing
+function selectAt(p) { busy('Finding that feature'); send({ type: 'which', point: p.point }); }
 function autosave() { clearTimeout(autosaveTimer); autosaveTimer = setTimeout(() => send({ type: 'save', auto: true }), 400); }
 function keep(name, text) { try { localStorage.setItem(AUTOSAVE, JSON.stringify({ name, text, time: Date.now() })); } catch {} }
 
@@ -390,7 +522,7 @@ function download(blob, filename) {
   a.href = URL.createObjectURL(blob); a.download = filename; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
-function downloadStl() { if (state.bodies.length) send({ type: 'stl' }); }
+function downloadStl() { exportPart('stl'); }
 
 // ---------------- using a tool ----------------
 function startTool(id) {
@@ -433,7 +565,8 @@ function newDesign() {
 }
 
 function addPick(p) {
-  const t = TOOLS[state.tool]; if (!t) return;
+  const t = TOOLS[state.tool];
+  if (!t) { if (p.kind !== 'face') return; return state.layPick ? setFlat(p) : selectAt(p); }
   if (t.pick === 'place') return placeAt(p);
   if (t.pick === 'none') return;
   const want = t.pick.replace(/s$/, '');
@@ -448,8 +581,14 @@ function addPick(p) {
   drawPicks(); refresh();
 }
 
+const flatMat = new THREE.MeshBasicMaterial({ color: 0x3d9bff, depthTest: false, transparent: true, opacity: 0.85 });
 function drawPicks() {
   for (const c of [...markerGroup.children]) { c.geometry.dispose(); markerGroup.remove(c); }
+  if (state.flat) {   // the face it prints lying on: a blue ring with a dot
+    for (const g of [new THREE.RingGeometry(5, 7, 40), new THREE.CircleGeometry(2, 20)]) {
+      const r = new THREE.Mesh(g, flatMat); r.position.fromArray(state.flat.point); faceAlong(r, state.flat.normal); r.renderOrder = 11; markerGroup.add(r);
+    }
+  }
   for (const p of state.picks) {
     if (p.kind === 'face') {
       const m = new THREE.Mesh(new THREE.SphereGeometry(1.8, 12, 8), pickMat); m.position.fromArray(p.point); m.renderOrder = 11; markerGroup.add(m);
@@ -586,7 +725,7 @@ function drawFace() {
 const raycaster = new THREE.Raycaster();
 const _inv = new THREE.Matrix4(), _o = new THREE.Vector3(), _d = new THREE.Vector3();
 function pickFromRay(ray) {
-  const t = TOOLS[state.tool]; if (!t || !solids.length) return null;
+  const t = TOOLS[state.tool] || (solids.length && !state.busy ? { pick: 'select' } : null); if (!t || !solids.length) return null;
   raycaster.ray.copy(ray);
   const hit = raycaster.intersectObjects(solids.map(s => s.mesh), false)[0];
   if (!hit) return null;
@@ -596,7 +735,7 @@ function pickFromRay(ray) {
   const n = hit.face.normal.clone();     // geometry is in model mm, so this is the model normal
   if (t.pick === 'none') return null;
   if (t.pick.startsWith('edge')) return nearestEdge(solids.find(s => s.mesh === hit.object), p);
-  if (t.pick === 'place') return { kind: 'face', point: p.toArray().map(x => Math.round(x * 1000) / 1000), normal: n.toArray(), raw: true };
+  if (t.pick === 'place' || t.pick === 'select') return { kind: 'face', point: p.toArray().map(x => Math.round(x * 1000) / 1000), normal: n.toArray(), raw: true };
   return { kind: 'face', point: snapOnFace(hit.object, p, n).toArray().map(x => Math.round(x * 1000) / 1000), normal: n.toArray() };
 }
 
@@ -662,13 +801,13 @@ renderer.domElement.addEventListener('pointerdown', e => {
 renderer.domElement.addEventListener('pointermove', e => {
   if (renderer.xr.isPresenting) return;
   if (dragging) { const p = rayOnFace(mouseRay(e)); if (p) moveTo(p); return; }
-  if (state.tool) showHover(pickFromRay(mouseRay(e)));
+  if (state.tool || state.layPick) showHover(pickFromRay(mouseRay(e))); else if (hover.visible) showHover(null);
 });
 renderer.domElement.addEventListener('pointerup', e => {
   if (dragging) { dragging = false; controls.enabled = true; downAt = null; return; }
   if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;
   downAt = null;
-  if (state.tool) { const pk = pickFromRay(mouseRay(e)); if (pk) addPick(pk); }
+  const pk = pickFromRay(mouseRay(e)); if (pk) addPick(pk);
 });
 
 // ---------------- desktop panel ----------------
@@ -779,7 +918,33 @@ function refresh() {
   $('msg').textContent = state.busy ? 'Building… ' + state.message : state.message;
   $('msg').className = state.error ? 'err' : '';
   $('undo').disabled = !state.undo; $('redo').disabled = !state.redo;
-  $('save').disabled = !state.name; $('stl').disabled = !state.bodies.length;
+  $('save').disabled = !state.name; $('download').disabled = !state.name;
+  for (const k of ['stl', 'mf3', 'check', 'layflat', 'snapshot']) $(k).disabled = !state.bodies.length;
+  $('layflat').textContent = state.flat ? 'Lay flat: on (click to clear)' : state.layPick ? 'Click a face… (or here to cancel)' : 'Lay flat…';
+  $('layflat').className = state.flat || state.layPick ? 'on' : 'alt';
+  // printer settings
+  const pt = $('printer'), PR = [['bedX', 'Bed width'], ['bedY', 'Bed depth'], ['bedZ', 'Max height'], ['nozzle', 'Nozzle']];
+  if (!pt.rows.length) for (const [k, lab] of PR) {
+    const tr = pt.insertRow(); tr.insertCell().textContent = lab; tr.cells[0].className = 'name';
+    const inp = document.createElement('input'); inp.className = 'expr'; inp.dataset.k = k;
+    inp.onchange = () => { const v = parseFloat(inp.value); if (v > 0) { state.printer[k] = v; savePrinter(); state.checks = []; refresh(); } else inp.value = state.printer[k]; };
+    tr.insertCell().appendChild(inp); tr.insertCell().className = 'unit'; tr.cells[2].textContent = 'mm';
+  }
+  for (const inp of pt.querySelectorAll('input')) if (document.activeElement !== inp) inp.value = state.printer[inp.dataset.k];
+  $('checks').innerHTML = '';
+  for (const c of state.checks) { const d = document.createElement('div'); d.className = c.ok ? 'ok' : 'warn'; d.textContent = `${c.ok ? '✓' : '⚠'} ${c.label}: ${c.value}`; $('checks').appendChild(d); }
+  // My designs
+  const dd = $('designs'), dsig = JSON.stringify([state.files, state.name]);
+  if (dd.dataset.sig !== dsig) { dd.dataset.sig = dsig; dd.innerHTML = '';
+    if (!state.files.length) dd.innerHTML = '<div class="d"><span class="t">Nothing saved yet: press Save design.</span></div>';
+    for (const f of state.files) {
+      const d = document.createElement('div'); d.className = 'd';
+      d.innerHTML = '<span class="n"></span><span class="t"></span>'; d.children[0].textContent = f.name; d.children[1].textContent = when(f.time);
+      d.title = f.size ? f.size + ' mm' : '';
+      const o = document.createElement('button'); o.textContent = 'Open'; o.onclick = () => openDesign(f.name);
+      const x = document.createElement('button'); x.className = 'alt'; x.textContent = '✕'; x.title = 'Delete (press twice)'; x.onclick = () => deleteDesign(f.name);
+      d.append(o, x); dd.appendChild(d);
+    } }
   drawFace();
   drawLabel(); drawPad();
 }
@@ -789,8 +954,17 @@ $('open').onclick = () => $('file').click();
 $('file').onchange = async () => { const f = $('file').files[0]; if (f) openText(await f.text(), f.name); $('file').value = ''; };
 $('examples').onchange = () => { const v = $('examples').value; $('examples').value = ''; if (v) openExample(v); };
 $('undo').onclick = undo; $('redo').onclick = redo;
-$('save').onclick = () => send({ type: 'save' });
-$('stl').onclick = downloadStl;
+$('save').onclick = saveDesign;
+$('download').onclick = downloadDesign;
+$('stl').onclick = () => exportPart('stl');
+$('mf3').onclick = () => exportPart('3mf');
+$('check').onclick = checkPrint;
+$('layflat').onclick = layFlat;
+$('snapshot').onclick = () => snapshot();
+$('name').onchange = () => rename($('name').value);
+$('name').onkeydown = e => { if (e.key === 'Enter') $('name').blur(); };
+for (const t of TEMPLATES) { const o = document.createElement('option'); o.value = t.id; o.textContent = t.name; o.title = t.about; $('templates').appendChild(o); }
+$('templates').onchange = () => { const v = $('templates').value; $('templates').value = ''; if (v) openTemplate(v); };
 $('reset').onclick = () => resetPart();
 $('snap').onclick = () => { cycleSnap(); };
 $('toolok').onclick = () => { for (const i of $('toolfields').querySelectorAll('input')) setField(i.dataset.i, i.value); applyTool(); };
@@ -825,8 +999,8 @@ const TOOL_IDS = Object.keys(TOOLS);
 // buttons in canvas pixels: [id, label, x, y, w, h]
 function layout() {
   const keys = [];
-  const tw = (PW - 40 - 16) / 3;
-  [['tab:params', 'Sizes'], ['tab:tools', 'Tools'], ['tab:timeline', 'Timeline']].forEach(([k, t], i) => keys.push([k, t, 20 + i * (tw + 8), 14, tw, 64]));
+  const tw = (PW - 40 - 4 * 8) / 5;
+  [['tab:params', 'Sizes'], ['tab:tools', 'Tools'], ['tab:timeline', 'Timeline'], ['tab:print', 'Print'], ['tab:files', 'Files']].forEach(([k, t], i) => keys.push([k, t, 20 + i * (tw + 8), 14, tw, 64]));
   keys.push(['zoom:-', '−', 574, 90, 84, 84], ['zoom:+', '+', 664, 90, 84, 84]);
   const top = 186, rh = 66;
   for (let i = 0; i < ROWS; i++) keys.push([`r${i}`, '', 20, top + i * rh, 640, rh - 8]);
@@ -851,6 +1025,8 @@ const KEYS = layout();
 function padMode() {
   if (state.tab === 'tools') return state.tool ? 'toolform' : 'toolgrid';
   if (state.tab === 'timeline') return state.feature ? 'feature' : 'features';
+  if (state.tab === 'print') return 'print';
+  if (state.tab === 'files') return 'files';
   return 'params';
 }
 // editable rows: [{name, label, value, set(v)}]
@@ -861,24 +1037,35 @@ function editRows() {
     ? { label: f.label, value: f.value === 'yes' ? 'Yes' : 'No', toggle: () => toggleField(i), set: () => toggleField(i) }
     : { label: f.label, value: f.value, unit: 'mm', set: v => { setField(i, v); let j = i + 1; while (state.fields[j] && state.fields[j].kind === 'toggle') j++; state.selected = Math.min(j, state.fields.length - 1); } });
   if (m === 'feature') return featureParams(state.feature).map(p => ({ label: p.label || p.name, value: p.expression, unit: p.unit, set: v => setParam(p.name, v) }));
+  if (m === 'print') return [['bedX', 'Bed width'], ['bedY', 'Bed depth'], ['bedZ', 'Max height'], ['nozzle', 'Nozzle']].map(([k, label]) => ({ label, value: fmt(state.printer[k]), unit: 'mm',
+    set: v => { const n = parseFloat(v); if (n > 0) { state.printer[k] = n; savePrinter(); state.checks = []; state.message = `${label} ${fmt(n)} mm`; } } }));
   return [];
 }
 function listRows() {
   const m = padMode();
   if (m === 'features') return features().map(f => ({ label: f.name + (f.suppressed ? ' (off)' : ''), value: f.error ? '⚠ error' : f.type, err: !!f.error, open: () => { state.feature = f.name; state.selected = 0; state.scroll = 0; } }));
+  if (m === 'print') return [...editRows(), ...state.checks.map(c => ({ label: (c.ok ? '✓ ' : '⚠ ') + c.label, value: c.value, err: !c.ok, info: true }))];
+  if (m === 'files') return state.filesView === 'tpl'
+    ? TEMPLATES.map((t, i) => ({ label: t.name, value: 'template', open: () => { state.selected = i; state.message = t.about; } }))
+    : state.files.map((f, i) => ({ label: f.name, value: when(f.time), open: () => { state.selected = i; state.message = f.size ? `${f.name}: ${f.size} mm` : f.name; } }));
   return editRows();
 }
 function bottomButtons() {
   const m = padMode();
   if (m === 'toolform') return [['cancel', 'Cancel'], ['clearpicks', state.editing ? 'Other face' : 'Clear pick'], ['place', 'Bring here'], ['apply', state.editing ? 'Update' : 'Add']];
   if (m === 'feature') { const f = state.timeline.find(t => t.name === state.feature); return [['back', '◀ Back'], ['edit', 'Edit'], ['suppress', f && f.suppressed ? 'Turn on' : 'Turn off'], ['delete', 'Delete']]; }
+  if (m === 'print') return [['undo', 'Undo'], ['redo', 'Redo'], ['stl', 'STL'], ['3mf', '3MF']];
+  if (m === 'files') return [['save', 'Save'], ['fileopen', 'Open'], ['filedel', 'Delete'], ['download', 'Download']];
   return [['undo', 'Undo'], ['redo', 'Redo'], ['place', 'Bring here'], ['stl', 'STL']];
 }
 // the row above the bottom buttons: nudges while a shape is on a face, otherwise saving and view
 function middleRow() {
   if (state.face && TOOLS[state.tool]?.pick === 'place')
     return [['nudge:-1:0', '◀  X −'], ['nudge:1:0', 'X +  ▶'], ['nudge:0:-1', '▼  Y −'], ['nudge:0:1', 'Y +  ▲']];
-  return [['save', 'Save design'], ['zoom1', 'Zoom ×1'], ['place', 'Bring here'], ['stl', 'STL']];
+  const m = padMode();
+  if (m === 'print') return [['check', 'Check'], ['layflat', state.flat ? 'Flat: on' : state.layPick ? 'Pick face…' : 'Lay flat'], ['snapshot', 'Snapshot'], ['zoom1', 'Zoom ×1']];
+  if (m === 'files') return [['view:mine', 'My designs'], ['view:tpl', 'Templates'], ['snapshot', 'Snapshot'], ['place', 'Bring here']];
+  return [['save', 'Save'], ['zoom1', 'Zoom ×1'], ['place', 'Bring here'], ['snapshot', 'Snapshot']];
 }
 function gridItems() {
   return [...TOOL_IDS.map(id => ({ id: 'tool:' + id, label: TOOLS[id].name })), { id: 'snap', label: `Snap ${state.snap ? state.snap + ' mm' : 'off'}` }, { id: 'newpart', label: performance.now() - state.confirmNew < 4000 ? 'Sure? Press again' : 'New design' }];
@@ -892,7 +1079,9 @@ function drawPad() {
   // heading and message
   c.fillStyle = '#9fc4ff'; c.font = 'bold 38px system-ui';
   const tt = TOOLS[state.tool];
-  const head = m === 'toolform' ? (tt.pick === 'place' ? `${tt.name}: ${state.face ? 'drag it into place' : 'point at a flat face'}` : tt.pick === 'none' ? tt.name : `${tt.name}: ${state.picks.length} picked`) : m === 'feature' ? state.feature : state.name || (state.ready ? 'No design open' : `Loading engine ${state.loadPct}%`);
+  const head = m === 'print' ? `Bed ${fmt(state.printer.bedX)}×${fmt(state.printer.bedY)}, nozzle ${fmt(state.printer.nozzle)}`
+    : m === 'files' ? (state.filesView === 'tpl' ? 'Templates' : `My designs (${state.files.length})`)
+    : m === 'toolform' ? (tt.pick === 'place' ? `${tt.name}: ${state.face ? 'drag it into place' : 'point at a flat face'}` : tt.pick === 'none' ? tt.name : `${tt.name}: ${state.picks.length} picked`) : m === 'feature' ? state.feature : state.name || (state.ready ? 'No design open' : `Loading engine ${state.loadPct}%`);
   c.fillText(clip(c, head, 540), 24, 122);
   c.font = '30px system-ui'; c.fillStyle = state.error ? '#ff8a80' : '#b8c4d0';
   c.fillText(clip(c, state.busy ? 'Building…' : state.message, 540), 24, 166);
@@ -902,7 +1091,9 @@ function drawPad() {
   c.fillStyle = '#2a2e35'; roundRect(c, 20, 520, PW - 40, 74, 14); c.fill();
   c.font = 'bold 42px system-ui'; c.fillStyle = '#fff';
   const caret = Math.floor(performance.now() / 500) % 2 ? '' : '|';
-  c.fillText(clip(c, r ? `${r.label} = ${state.entry}${caret}${state.entry && r.unit ? ' ' + r.unit : ''}` : m === 'toolgrid' ? 'Choose a tool' : m === 'features' ? 'Choose a feature' : '—', PW - 80), 40, 572);
+  const fsel = m === 'files' ? listRows()[state.selected] : null;
+  c.fillText(clip(c, r ? `${r.label} = ${state.entry}${caret}${state.entry && r.unit ? ' ' + r.unit : ''}` : m === 'toolgrid' ? 'Choose a tool' : m === 'features' ? 'Choose a feature'
+    : m === 'files' ? (fsel ? `▶ ${fsel.label}` : state.filesView === 'tpl' ? 'Choose a template' : 'Nothing saved yet: press Save') : '—', PW - 80), 40, 572);
   const list = listRows(), grid = gridItems(), bottom = bottomButtons();
   for (const [id, text, x, y, w, h] of KEYS) {
     let t = text, dim = false;
@@ -915,14 +1106,14 @@ function drawPad() {
     if (id.startsWith('tab:')) {
       const on = state.tab === id.slice(4);
       c.fillStyle = on ? '#3d7be0' : id === hoverKey ? '#4b5b75' : '#2a2e35'; roundRect(c, x, y, w, h, 14); c.fill();
-      c.fillStyle = '#fff'; c.font = 'bold 34px system-ui'; c.textAlign = 'center'; c.fillText(t, x + w / 2, y + 45); c.textAlign = 'left';
+      c.fillStyle = '#fff'; c.font = 'bold 30px system-ui'; c.textAlign = 'center'; c.fillText(t, x + w / 2, y + 43); c.textAlign = 'left';
       continue;
     }
     if (/^r\d$/.test(id)) {
       if (m === 'toolgrid') continue;
       const i = state.scroll + Number(id[1]); const q = list[i];
       if (!q) continue;
-      const sel = m !== 'features' && i === state.selected;
+      const sel = m !== 'features' && !q.info && i === state.selected;
       c.fillStyle = id === hoverKey ? '#3a4f72' : sel ? '#2f4a7a' : '#262a31'; roundRect(c, x, y, w, h, 12); c.fill();
       c.font = '34px system-ui'; c.fillStyle = q.err ? '#ff8a80' : '#cfd8e3'; c.fillText(clip(c, q.label, 360), x + 18, y + 41);
       c.fillStyle = q.err ? '#ff8a80' : '#fff'; c.textAlign = 'right'; c.fillText(clip(c, q.value, 240), x + w - 18, y + 41); c.textAlign = 'left';
@@ -946,7 +1137,11 @@ function drawPad() {
       if (k === 'zoom1') dim = state.zoom === 1;
       if (k === 'undo') dim = !state.undo;
       if (k === 'redo') dim = !state.redo;
-      if (k === 'stl') dim = !state.bodies.length;
+      if (k === 'stl' || k === '3mf' || k === 'check' || k === 'layflat' || k === 'snapshot') dim = !state.bodies.length;
+      if (k === 'fileopen') dim = !listRows()[state.selected];
+      if (k === 'filedel') { dim = state.filesView === 'tpl' || !listRows()[state.selected]; if (!dim && state.confirm && state.confirm.what.startsWith('del:') && performance.now() < state.confirm.until) t = 'Sure?'; }
+      if (k === 'download') dim = !state.name;
+      if (k.startsWith('view:')) dim = state.filesView === k.slice(5);
       if (k === 'clearpicks') dim = !state.picks.length && !state.face;
       const pressed = id === pressedKey && performance.now() < pressedUntil;
       c.fillStyle = pressed ? '#6ea0ff' : id === hoverKey && !dim ? '#4b5b75' : k === 'apply' ? '#2f9e6a' : k === 'delete' ? '#8a3a3a' : '#343a44';
@@ -955,7 +1150,7 @@ function drawPad() {
       c.fillText(t, x + w / 2, y + h / 2 + 11); c.textAlign = 'left';
       continue;
     }
-    if (m === 'toolgrid' || m === 'features') if (/^(\d|\.|del|clr|neg|enter)$/.test(id)) dim = true;
+    if (m === 'toolgrid' || m === 'features' || m === 'files') if (/^(\d|\.|del|clr|neg|enter)$/.test(id)) dim = true;
     const pressed = id === pressedKey && performance.now() < pressedUntil;
     c.fillStyle = pressed ? '#6ea0ff' : id === hoverKey && !dim ? '#4b5b75' : id === 'enter' && !dim ? '#3d7be0' : '#343a44';
     roundRect(c, x, y, w, h, 14); c.fill();
@@ -970,10 +1165,11 @@ function press(id) {
   const m = padMode();
   const rows = editRows(), list = listRows();
   if (id.startsWith('zoom:')) zoomStep(id.endsWith('+') ? 1 : -1);
-  else if (id.startsWith('tab:')) { state.tab = id.slice(4); state.selected = 0; state.scroll = 0; state.entry = ''; }
+  else if (id.startsWith('tab:')) { state.tab = id.slice(4); state.selected = 0; state.scroll = 0; state.entry = ''; if (state.tab === 'files') listDesigns(); }
   else if (/^r\d$/.test(id)) {
     const i = state.scroll + Number(id[1]); const q = list[i];
-    if (q && q.open) q.open(); else if (q && q.toggle) q.toggle(); else if (q) { state.selected = i; state.entry = ''; }
+    if (q && q.info) {}
+    else if (q && q.open) q.open(); else if (q && q.toggle) q.toggle(); else if (q) { state.selected = i; state.entry = ''; }
   } else if (/^g\d$/.test(id)) {
     const q = gridItems()[Number(id.slice(1))];
     if (q && q.id.startsWith('tool:')) startTool(q.id.slice(5));
@@ -996,6 +1192,14 @@ function press(id) {
     const k = (id[0] === 'm' ? middleRow() : bottomButtons())[Number(id[1])][0];
     if (k.startsWith('nudge:')) { const [, dx, dy] = k.split(':').map(Number); nudge(dx, dy); }
     else if (k === 'save') saveDesign();
+    else if (k === 'download') downloadDesign();
+    else if (k === 'snapshot') snapshot();
+    else if (k === 'check') checkPrint();
+    else if (k === 'layflat') layFlat();
+    else if (k === '3mf') exportPart('3mf');
+    else if (k.startsWith('view:')) { state.filesView = k.slice(5); state.selected = 0; state.scroll = 0; state.message = ''; }
+    else if (k === 'fileopen') { const i = state.selected; if (state.filesView === 'tpl') { if (TEMPLATES[i]) openTemplate(TEMPLATES[i].id); } else if (state.files[i]) openDesign(state.files[i].name); }
+    else if (k === 'filedel') { const f = state.files[state.selected]; if (f && state.filesView !== 'tpl') deleteDesign(f.name); }
     else if (k === 'zoom1') setZoom(1);
     else if (k === 'edit') { if (editable(state.feature)) startEdit(state.feature); }
     else if (k === 'undo') undo();
@@ -1158,8 +1362,8 @@ function updateHands(dt) {
       if (hit && hit.distance < 0.6) {
         h.target = keyAt(hit.uv); hoverK = h.target || hoverK;
         h.ray.scale.z = hit.distance; h.dot.position.copy(hit.point); h.dot.visible = true;
-      } else if (state.tool) {
-        // point at the part to pick a face or edge
+      } else if (solids.length) {
+        // point at the part to pick a face or edge (no tool: a feature to edit, or the face to lay flat)
         const pk = pickFromRay(_ray);
         if (pk) {
           h.pick = pk; hoverPick = pk;
@@ -1213,8 +1417,44 @@ function frame() {
   scene.updateMatrixWorld();
   placeLabel(renderer.xr.isPresenting ? renderer.xr.getCamera() : camera);
   renderer.render(scene, camera);
+  if (snapPending) { snapPending = false; try { takeSnapshot(); } catch (e) { fail('Snapshot: ' + e.message); } }
 }
 renderer.setAnimationLoop(frame);
+
+// ---------------- snapshot: a clean picture of the part with its size, as a PNG download ----------------
+let snapPending = false;
+function snapshot() { if (state.bodies.length) { snapPending = true; state.message = 'Snapshot…'; refresh(); } }
+function takeSnapshot() {
+  const W = 1600, H = 1200, S = 2;   // drawn at twice the size, then scaled down for smooth edges
+  const rt = new THREE.WebGLRenderTarget(W * S, H * S); rt.texture.colorSpace = THREE.SRGBColorSpace;
+  scene.updateMatrixWorld();
+  _box.makeEmpty();
+  for (const sl of solids) { _b2.copy(sl.mesh.geometry.boundingBox).applyMatrix4(sl.mesh.matrixWorld); _box.union(_b2); }
+  const c = _box.getCenter(new THREE.Vector3()), r = _box.getSize(new THREE.Vector3()).length() / 2;
+  const cam = new THREE.PerspectiveCamera(30, W / H, r / 50, r * 50);
+  // from the front right, a little above, as the part sits (turned with it)
+  const q = holder.getWorldQuaternion(new THREE.Quaternion());
+  cam.position.copy(c).add(new THREE.Vector3(0.62, 0.5, 1).normalize().applyQuaternion(q).multiplyScalar(r / Math.sin(15 * Math.PI / 180) * 1.05));
+  cam.up.set(0, 1, 0).applyQuaternion(q); cam.lookAt(c);
+  const hide = [label.mesh, pad.mesh, hover, faceGroup, markerGroup, ...hands.flatMap(h => [h.ray, h.dot])].filter(o => o.visible);
+  hide.forEach(o => o.visible = false);
+  const bgWas = scene.background, xrWas = renderer.xr.enabled;
+  scene.background = new THREE.Color(0xf1f2f4); renderer.xr.enabled = false;
+  renderer.setRenderTarget(rt); renderer.clear(); renderer.render(scene, cam); renderer.setRenderTarget(null);
+  renderer.xr.enabled = xrWas; scene.background = bgWas; hide.forEach(o => o.visible = true);
+  const px = new Uint8Array(W * S * H * S * 4); renderer.readRenderTargetPixels(rt, 0, 0, W * S, H * S, px); rt.dispose();
+  const big = document.createElement('canvas'); big.width = W * S; big.height = H * S;
+  const img = new ImageData(new Uint8ClampedArray(px.buffer), W * S, H * S);
+  big.getContext('2d').putImageData(img, 0, 0);
+  const out = document.createElement('canvas'); out.width = W; out.height = H + 110; const g = out.getContext('2d');
+  g.fillStyle = '#f1f2f4'; g.fillRect(0, 0, W, H + 110);
+  g.save(); g.translate(0, H); g.scale(1, -1); g.imageSmoothingQuality = 'high'; g.drawImage(big, 0, 0, W, H); g.restore();   // the pixels come out upside down
+  const sz = sizeOf();
+  g.fillStyle = '#20242a'; g.font = 'bold 54px system-ui'; g.fillText(state.name || 'design', 40, H + 52);
+  g.fillStyle = '#56606c'; g.font = '38px system-ui';
+  g.fillText(`${sz ? sz.map(fmt).join(' × ') + ' mm' : ''}   ·   ${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}   ·   3D_CAD`, 40, H + 96);
+  out.toBlob(b => { download(b, `${safe(state.name)} snapshot.png`); state.message = 'Snapshot downloaded'; log(state.message); refresh(); window.__snapshot = b.size; }, 'image/png');
+}
 window.__frame = frame;
 // for automated tests: where a model point (mm) is on screen
 window.__screen = p => { scene.updateMatrixWorld(); const v = new THREE.Vector3().fromArray(p).applyMatrix4(modelGroup.matrixWorld).project(camera);
@@ -1227,6 +1467,7 @@ const q = new URLSearchParams(location.search);
 const start = q.get('example');
 let restoring = false;
 let saved = null; try { saved = JSON.parse(localStorage.getItem(AUTOSAVE) || 'null'); } catch {}
+listDesigns();
 if (q.has('new')) newPart();
 else if (start) openExample(/^[\w-]+$/.test(start) ? start : 'open-box');
 else if (saved && saved.text) { restoring = true; openText(saved.text, saved.name || 'design'); }

@@ -12,11 +12,17 @@
 //               {type:'face', id, point}              -> {type:'face', origin, x_dir, y_dir, normal, outline, bounds, at}
 //               {type:'facefor', id, feature}         -> the same, for the face a placed feature sits on
 //               {type:'edit', id, feature, tool, values, picks}  change a placed feature (one undo step)
+//               {type:'template', id, template}       a new design from templates.js
+//               {type:'which', id, point}             -> {type:'which', feature}  the placed feature at a point on the part
+//               {type:'check', id, bed:[x,y,z], nozzle, down?:[x,y,z]}  -> {type:'check', items:[{label, value, ok}]}
+//               {type:'export', id, format:'stl'|'3mf', down?:[x,y,z]}  -> {type:'export', bytes, size}
+//               {type:'rename', id, name}
 // Messages out: progress, ready, model, saved, stl, face, error, busy
 //
 // Every size a tool makes becomes a named user parameter (box1_length, hole1_d …), so it can be
 // typed again later on the keypad, and the design opens in SolidCraft with the same names.
 import init, { CadCore } from './pkg/cadxr_core.js';
+import { build as buildTemplate } from './templates.js';
 
 let core = null;
 const queue = [];
@@ -271,6 +277,146 @@ function addFeature(tool, picks, v) {
   return t;
 }
 
+// ---------------- point to select ----------------
+// The placed feature (pocket, block, cut, boss or hole) at a point on the part: the point lies inside
+// the feature's outline on its sketch plane and within its depth or height. The smallest one wins.
+function which(point) {
+  const found = [];
+  const feats = new Set((inspect().timeline || []).filter(f => !f.suppressed).map(f => f.name));
+  const val = n => { const q = userParams().find(p => p.name === n); return q ? num(q.value) : NaN; };
+  for (const name of feats) {
+    const m = /^(pocket|block|cut|boss)\d+$/.exec(name);
+    if (!m || !feats.has(`${name} sketch`)) continue;
+    let sk; try { sk = exec('sketch.inspect', { sketch: `${name} sketch` }); } catch { continue; }
+    const pts = (sk.curves || []).filter(c => !c.link && !c.construction).flatMap(c => c.center_at && c.radius ? [[c.center_at[0] - c.radius, c.center_at[1] - c.radius], [c.center_at[0] + c.radius, c.center_at[1] + c.radius]] : c.start_at ? [c.start_at, c.end_at] : []);
+    if (!pts.length) continue;
+    const { origin: o, x_dir: X, y_dir: Y } = sk.plane, N = cross(X, Y), d = sub(point, o);
+    const u = dot(d, X), v = dot(d, Y), w = dot(d, N);
+    const [u0, u1, v0, v1] = [Math.min(...pts.map(q => q[0])), Math.max(...pts.map(q => q[0])), Math.min(...pts.map(q => q[1])), Math.max(...pts.map(q => q[1]))];
+    const up = val(`${name}_height`), down = Number.isFinite(val(`${name}_depth`)) ? val(`${name}_depth`) : 1e4;
+    const lo = Number.isFinite(up) ? -0.6 : -down - 0.6, hi = Number.isFinite(up) ? up + 0.6 : 0.6;
+    if (u >= u0 - 0.6 && u <= u1 + 0.6 && v >= v0 - 0.6 && v <= v1 + 0.6 && w >= lo && w <= hi) found.push([name, (u1 - u0) * (v1 - v0)]);
+  }
+  try {
+    for (const h of exec('inspect.holes', {}).holes || []) {
+      const name = h.source_feature && h.source_feature.name;
+      if (!name || !/^hole\d+$/.test(name)) continue;
+      const d = sub(point, h.center), along = dot(d, h.axis), r = Math.hypot(...sub(d, h.axis.map(a => a * along)));
+      if (r <= h.diameter / 2 + 0.6 && along >= -0.6 && along <= h.depth + 0.6) found.push([name, h.diameter * h.diameter]);
+    }
+  } catch {}
+  found.sort((a, b) => a[1] - b[1]);
+  return found.length ? found[0][0] : null;
+}
+
+// ---------------- printing ----------------
+// The whole model as triangles (mm), from SolidCraft's own STL exporter, optionally turned so the
+// face pointing `down` lies on the bed (z = 0), centred over the origin.
+function triangles(down) {
+  const b = core.stl(), dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const n = dv.getUint32(80, true), pos = new Float32Array(n * 9);
+  for (let i = 0; i < n; i++) for (let k = 0; k < 9; k++) pos[i * 9 + k] = dv.getFloat32(84 + i * 50 + 12 + k * 4, true);
+  if (down) {
+    // rotation taking `down` to -Z (Rodrigues), then onto the bed
+    const a = down.map(x => x / Math.hypot(...down)), t = [0, 0, -1], c = dot(a, t), ax = cross(a, t), sn = Math.hypot(...ax);
+    let R;
+    if (sn < 1e-9) R = c > 0 ? [[1, 0, 0], [0, 1, 0], [0, 0, 1]] : [[1, 0, 0], [0, -1, 0], [0, 0, -1]];
+    else {
+      const k = ax.map(x => x / sn), K = [[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]];
+      const KK = K.map((row, i) => [0, 1, 2].map(j => row[0] * K[0][j] + row[1] * K[1][j] + row[2] * K[2][j]));
+      R = [0, 1, 2].map(i => [0, 1, 2].map(j => (i === j ? 1 : 0) + sn * K[i][j] + (1 - c) * KK[i][j]));
+    }
+    for (let i = 0; i < pos.length; i += 3) {
+      const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+      for (let r = 0; r < 3; r++) pos[i + r] = R[r][0] * x + R[r][1] * y + R[r][2] * z;
+    }
+  }
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < pos.length; i += 3) for (let r = 0; r < 3; r++) { min[r] = Math.min(min[r], pos[i + r]); max[r] = Math.max(max[r], pos[i + r]); }
+  if (down) {
+    const off = [-(min[0] + max[0]) / 2, -(min[1] + max[1]) / 2, -min[2]];
+    for (let i = 0; i < pos.length; i += 3) for (let r = 0; r < 3; r++) pos[i + r] += off[r];
+    for (let r = 0; r < 3; r++) { min[r] += off[r]; max[r] += off[r]; }
+  }
+  return { pos, size: max.map((m, i) => m - min[i]) };
+}
+function stlBytes(pos) {
+  const n = pos.length / 9, out = new ArrayBuffer(84 + n * 50), dv = new DataView(out);
+  const head = '3D_CAD (SolidCraft engine)'; for (let i = 0; i < head.length; i++) dv.setUint8(i, head.charCodeAt(i));
+  dv.setUint32(80, n, true);
+  for (let t = 0; t < n; t++) {
+    const o = 84 + t * 50, p = i => [pos[t * 9 + i * 3], pos[t * 9 + i * 3 + 1], pos[t * 9 + i * 3 + 2]];
+    const nn = cross(sub(p(1), p(0)), sub(p(2), p(0))), l = Math.hypot(...nn) || 1;
+    for (let k = 0; k < 3; k++) dv.setFloat32(o + k * 4, nn[k] / l, true);
+    for (let k = 0; k < 9; k++) dv.setFloat32(o + 12 + k * 4, pos[t * 9 + k], true);
+  }
+  return new Uint8Array(out);
+}
+// 3MF: a zip holding the mesh as XML in millimetres, vertices shared between triangles.
+function threeMf(pos, name) {
+  const key = new Map(), verts = [], tris = [];
+  const vid = i => { const k = `${pos[i].toFixed(4)},${pos[i + 1].toFixed(4)},${pos[i + 2].toFixed(4)}`;
+    let v = key.get(k); if (v === undefined) { v = verts.length; key.set(k, v); verts.push(`<vertex x="${+pos[i].toFixed(4)}" y="${+pos[i + 1].toFixed(4)}" z="${+pos[i + 2].toFixed(4)}"/>`); } return v; };
+  for (let t = 0; t < pos.length; t += 9) { const a = vid(t), b = vid(t + 3), c = vid(t + 6); if (a !== b && b !== c && a !== c) tris.push(`<triangle v1="${a}" v2="${b}" v3="${c}"/>`); }
+  const esc = x => String(x).replace(/[<>&"]/g, ch => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[ch]));
+  const model = `<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-GB" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n<metadata name="Application">3D_CAD (SolidCraft engine)</metadata>\n<resources><object id="1" name="${esc(name)}" type="model"><mesh><vertices>${verts.join('')}</vertices><triangles>${tris.join('')}</triangles></mesh></object></resources>\n<build><item objectid="1"/></build>\n</model>`;
+  return zip([
+    ['[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>'],
+    ['_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>'],
+    ['3D/3dmodel.model', model],
+  ]);
+}
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = b => { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+function zip(files) {   // stored (uncompressed) zip
+  const enc = new TextEncoder(), parts = [], central = []; let offset = 0;
+  for (const [name, text] of files) {
+    const data = enc.encode(text), nm = enc.encode(name), crc = crc32(data);
+    const h = new DataView(new ArrayBuffer(30));
+    [[0, 0x04034b50, 4], [4, 20, 2], [6, 0, 2], [8, 0, 2], [10, 0, 2], [12, 0x21, 2], [14, crc, 4], [18, data.length, 4], [22, data.length, 4], [26, nm.length, 2], [28, 0, 2]]
+      .forEach(([o, v, n]) => n === 4 ? h.setUint32(o, v, true) : h.setUint16(o, v, true));
+    const c = new DataView(new ArrayBuffer(46));
+    [[0, 0x02014b50, 4], [4, 20, 2], [6, 20, 2], [8, 0, 2], [10, 0, 2], [12, 0, 2], [14, 0x21, 2], [16, crc, 4], [20, data.length, 4], [24, data.length, 4], [28, nm.length, 2], [30, 0, 2], [32, 0, 2], [34, 0, 2], [36, 0, 2], [38, 0, 4], [42, offset, 4]]
+      .forEach(([o, v, n]) => n === 4 ? c.setUint32(o, v, true) : c.setUint16(o, v, true));
+    parts.push(new Uint8Array(h.buffer), nm, data); central.push(new Uint8Array(c.buffer), nm);
+    offset += 30 + nm.length + data.length;
+  }
+  const size = central.reduce((a, b) => a + b.length, 0), end = new DataView(new ArrayBuffer(22));
+  [[0, 0x06054b50, 4], [4, 0, 2], [6, 0, 2], [8, files.length, 2], [10, files.length, 2], [12, size, 4], [16, offset, 4], [20, 0, 2]]
+    .forEach(([o, v, n]) => n === 4 ? end.setUint32(o, v, true) : end.setUint16(o, v, true));
+  const all = [...parts, ...central, new Uint8Array(end.buffer)], out = new Uint8Array(all.reduce((a, b) => a + b.length, 0));
+  let at = 0; for (const a of all) { out.set(a, at); at += a.length; }
+  return out;
+}
+
+// Print checks: size against the bed, thin walls, small holes and overhangs needing support.
+function check(job) {
+  const items = [], nozzle = num(job.nozzle) || 0.4, bed = (job.bed || [220, 220, 250]).map(num);
+  const { size } = triangles(job.down);
+  const fitsFlat = (size[0] <= bed[0] && size[1] <= bed[1]) || (size[1] <= bed[0] && size[0] <= bed[1]);
+  const fits = fitsFlat && size[2] <= bed[2];
+  items.push({ label: fits ? 'Fits the bed' : 'Too big for the bed', value: `${size.map(v => fmt1(v)).join('×')} mm`, ok: fits });
+  const minWall = 2 * nozzle;
+  try {
+    const t = exec('inspect.thickness', { min: `${minWall} mm` });
+    const thin = (t.bodies || []).reduce((a, b) => a + (b.below_min || 0), 0), th = t.thinnest && t.thinnest.thickness;
+    items.push({ label: 'Thinnest wall', value: th == null ? 'not measured' : `${fmt1(th)} mm${thin ? ` < ${fmt1(minWall)}` : ''}`, ok: !thin });
+    exec('inspect.thickness', { clear: true });
+  } catch (e) { items.push({ label: 'Thinnest wall', value: 'not measured', ok: true }); }
+  try {
+    const holes = exec('inspect.holes', {}).holes || [], small = holes.filter(h => h.diameter < 2);
+    items.push({ label: small.length ? 'Small holes may close' : 'Holes', value: !holes.length ? 'none' : small.length ? `${small.length} under 2 mm` : `${holes.length}, min ${fmt1(Math.min(...holes.map(h => h.diameter)))} mm`, ok: !small.length });
+  } catch { items.push({ label: 'Holes', value: 'not checked', ok: true }); }
+  try {
+    const up = job.down ? job.down.map(x => -x) : [0, 0, 1];
+    const o = exec('inspect.overhang.report', { direction: up, angle: 45 });
+    const area = o.total_area_mm2 || 0;
+    items.push({ label: area < 1 ? 'Overhangs' : 'Needs support', value: area < 1 ? 'none over 45°' : `${fmt1(area / 100)} cm² over 45°`, ok: area < 1 });
+  } catch { items.push({ label: 'Overhangs', value: 'not checked', ok: true }); }
+  return items;
+}
+const fmt1 = v => (Math.round(v * 10) / 10).toString();
+
 // The face a placed feature sits on: from its note, or else a point just inside a corner of its sketch's face.
 // The point you first picked may now be inside the hole or pocket, so look around it on the face.
 function faceOf(feature) {
@@ -444,17 +590,36 @@ function pump() {
     }
     else if (job.type === 'delete' || job.type === 'suppress') { featureOp(job.type, job.feature); changed = true; }
     else if (job.type === 'undo' || job.type === 'redo') { undoRedo(job.type); changed = true; }
-    else if (job.type === 'save') postMessage({ type: 'saved', id: job.id, auto: !!job.auto, name: designName, text: core.design_json() });
+    else if (job.type === 'save') {
+      // the design file carries the name it was saved under
+      let text = core.design_json();
+      try { const d = JSON.parse(text); d.name = designName; text = JSON.stringify(d); } catch {}
+      postMessage({ type: 'saved', id: job.id, auto: !!job.auto, store: !!job.store, download: !!job.download, name: designName, text });
+    }
     else if (job.type === 'face') {
       try { postMessage({ type: 'face', id: job.id, point: job.point, ...faceJob(job.point) }); }
       catch (e) { postMessage({ type: 'face', id: job.id, point: job.point, error: clean(e) }); }
     }
     else if (job.type === 'stl') { const stl = core.stl(); postMessage({ type: 'stl', id: job.id, name: designName, stl }, [stl.buffer]); }
+    else if (job.type === 'template') {
+      const next = new CadCore(), old = core; core = next;
+      try { designName = buildTemplate(exec, job.template); old.free(); }
+      catch (e) { core = old; next.free(); throw new Error(`template: ${clean(e)}`); }
+      levels = [undoCount()]; redone = []; changed = true; extra.opened = true;
+    }
+    else if (job.type === 'which') postMessage({ type: 'which', id: job.id, feature: which(job.point) });
+    else if (job.type === 'check') postMessage({ type: 'check', id: job.id, items: check(job) });
+    else if (job.type === 'export') {
+      const { pos, size } = triangles(job.down);
+      const bytes = job.format === '3mf' ? threeMf(pos, designName) : stlBytes(pos);
+      postMessage({ type: 'export', id: job.id, format: job.format, name: designName, size, bytes }, [bytes.buffer]);
+    }
+    else if (job.type === 'rename') { designName = String(job.name || '').trim().slice(0, 60) || designName; changed = true; extra.renamed = true; }
   } catch (e) {
     postMessage({ type: 'error', id: job.id, job: job.type, message: clean(e) });
   }
   // Mesh only when nothing else that changes the part is waiting, so fast typing doesn't pile up.
-  const more = queue.some(j => !['save', 'stl', 'face', 'facefor'].includes(j.type));
+  const more = queue.some(j => !['save', 'stl', 'face', 'facefor', 'which', 'check', 'export'].includes(j.type));
   if (changed && !more) {
     try { model(job.id, performance.now() - t0, extra); }
     catch (e) { postMessage({ type: 'error', id: job.id, message: 'mesh: ' + clean(e) }); }
@@ -469,7 +634,7 @@ onmessage = ({ data }) => {
     const i = queue.findIndex(j => j.type === 'set' && j.name === data.name);
     if (i >= 0) queue.splice(i, 1);
   }
-  if (data.type === 'open' || data.type === 'new') queue.length = 0; // a new design makes pending edits moot
+  if (data.type === 'open' || data.type === 'new' || data.type === 'template') queue.length = 0; // a new design makes pending edits moot
   queue.push(data);
   pump();
 };

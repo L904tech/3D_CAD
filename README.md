@@ -8,7 +8,38 @@ used under its MIT / Apache-2.0 licence. 3D_CAD is an independent project and is
 with or endorsed by SolidCraft. Designs use SolidCraft's design-file format, so they open in
 SolidCraft with their timeline and parameters intact.
 
-## Phase 2: modelling (this version)
+## Phase 3: print workflow (this version)
+
+The wrist keypad now has five pages: **Sizes**, **Tools**, **Timeline**, **Print** and **Files**.
+
+**Saving and coming back**
+- **Save** (keypad, or **Save design** on a PC) keeps the design in the browser under **My designs**.
+  A design still called "New part" gets a name like "Part 1"; rename it in the name box on a PC.
+  Saving again under the same name replaces the earlier copy.
+- **Files → My designs** lists them with the date. Choose one, then **Open** or **Delete** (Delete
+  needs a second press). Opening asks for a second press if the design you have open has changes
+  that aren't saved. **Download** saves the SolidCraft design file (.json) to Downloads for your PC.
+- The page still autosaves after every change and carries on from there next time.
+
+**Templates** (Files → Templates, or "New from a template…" on a PC), each with named sizes to type:
+enclosure with a push-on lid (0.2 mm gap), L-bracket with M3 holes, standoffs for M2, M2.5 and M3
+screws to tap into, a PCB mount plate with four M3 standoffs at your board's hole spacing, and a
+cable clip with a screw tab. M3 clearance holes are 3.2 mm.
+
+**Point to select:** with no tool chosen, point at a hole, pocket or added shape and pull the
+trigger (or click it on a PC). It opens for editing on its face, as Timeline → Edit does.
+
+**Print page**
+- **Bed width, depth, max height and nozzle**: type them once; they're kept in the browser.
+- **Check**: does it fit the bed; thinnest wall (flagged under twice the nozzle); holes under 2 mm
+  (they may close up); and overhangs over 45° that may need support.
+- **Lay flat**: then point at the face that should sit on the bed (a blue ring marks it). STL, 3MF
+  and the checks then use the part turned onto that face. Press it again to clear it.
+- **STL** and **3MF** download the part, named with its size.
+- **Snapshot** (Print and Files pages, and the main row) downloads a clean picture of the part on a
+  plain background with its name and size.
+
+## Phase 2: modelling
 
 Open the page, wait for the engine to download (about 63 MB the first time; the browser keeps it
 after that), and the open-box example appears at true size. `?new` in the address starts with an
